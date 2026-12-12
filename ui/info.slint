@@ -1,0 +1,76 @@
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Avatar, IconButton, Chip, ListRow, EmptyState, ScreenHeader, Divider } from "components.slint";
+
+// Contact / group information plus the media and starred sub-pages.
+export component InfoPanel inherits Rectangle {
+    in property <string> name;
+    in property <string> subtitle;
+    in property <string> jid;
+    in property <image> avatar;
+    in property <bool> has-avatar;
+    in property <string> initial;
+    in property <bool> is-group;
+    in-out property <string> page: "contact";   // contact | media | starred
+    callback close();
+    callback soon(string);
+
+    property <string> media-tab: "media";
+
+    background: Theme.panel-bg;
+
+    VerticalLayout {
+        if root.page == "contact": ScreenHeader { title: root.is-group ? "Group info" : "Contact info"; lead: "close"; lead-clicked => { root.close(); } }
+        if root.page == "media": ScreenHeader { title: "Media, links and docs"; lead-clicked => { root.page = "contact"; } }
+        if root.page == "starred": ScreenHeader { title: "Starred messages"; lead-clicked => { root.page = "contact"; } }
+
+        if root.page == "contact": Flickable {
+            VerticalLayout {
+                alignment: start;
+                spacing: 0px;
+                Rectangle {
+                    height: 230px;
+                    background: Theme.panel-bg;
+                    Avatar { size: 120px; x: (parent.width - self.width) / 2; y: 24px; src: root.avatar; has: root.has-avatar; initial: root.initial; group: root.is-group; }
+                    Text { y: 156px; height: 30px; width: parent.width; text: root.name; color: Theme.text; font-size: 22px; horizontal-alignment: center; overflow: elide; }
+                    Text { y: 188px; height: 22px; width: parent.width; text: root.subtitle; color: Theme.text2; font-size: 14px; horizontal-alignment: center; overflow: elide; }
+                }
+                Rectangle { height: 8px; background: Theme.rail-bg; }
+                ListRow { icon: "image"; title: "Media, links and docs"; clicked => { root.page = "media"; } }
+                ListRow { icon: "star"; title: "Starred messages"; clicked => { root.page = "starred"; } }
+                ListRow { icon: "bell"; title: "Mute notifications"; subtitle: "Not supported yet"; chevron: false; clicked => { root.soon("Muting is not supported yet"); } }
+                ListRow { icon: "lock"; title: "Encryption"; subtitle: "End-to-end encrypted"; chevron: false; }
+                Rectangle { height: 8px; background: Theme.rail-bg; }
+                if root.is-group: ListRow { icon: "people"; title: "Participants"; subtitle: "The participant list is not loaded yet"; chevron: false; }
+                if !root.is-group: ListRow { icon: "info"; title: "About"; subtitle: "Shown on your phone only"; chevron: false; }
+                Rectangle { height: 8px; background: Theme.rail-bg; }
+                ListRow { icon: "close"; title: root.is-group ? "Exit group" : "Block"; subtitle: "Not supported yet"; chevron: false; clicked => { root.soon("This action is not supported yet"); } }
+            }
+        }
+
+        if root.page == "media": VerticalLayout {
+            Rectangle {
+                height: 48px;
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+                    alignment: start;
+                    Chip { label: "Media"; active: root.media-tab == "media"; clicked => { root.media-tab = "media"; } }
+                    Chip { label: "Links"; active: root.media-tab == "links"; clicked => { root.media-tab = "links"; } }
+                    Chip { label: "Docs"; active: root.media-tab == "docs"; clicked => { root.media-tab = "docs"; } }
+                }
+            }
+            EmptyState {
+                icon: root.media-tab == "docs" ? "doc" : "image";
+                title: "Nothing to show";
+                body: "Media, link and document browsing needs attachment support, which is not implemented yet.";
+            }
+        }
+
+        if root.page == "starred": EmptyState {
+            icon: "star";
+            title: "No starred messages";
+            body: "Starring messages is not supported yet.";
+        }
+    }
+}

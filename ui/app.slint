@@ -1,0 +1,359 @@
+import "../assets/GoogleSansFlex.ttf";
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { SearchItem, ChatItem, MsgItem } from "types.slint";
+import { Logo } from "components.slint";
+import { NavRail, ChatListPanel, ArchivedPanel, StarredPanel } from "sidebar.slint";
+import { ChatPane } from "chat.slint";
+import { InfoPanel } from "info.slint";
+import { SettingsList, SettingsDetail } from "settings.slint";
+import { SectionPanel, SectionDetail } from "placeholders.slint";
+import { NewChatDialog, NewGroupDialog, CallDialog, ForwardDialog, ConfirmDialog, MuteDialog } from "dialogs.slint";
+
+export { SearchItem, ChatItem, MsgItem } from "types.slint";
+export { Theme } from "theme.slint";
+
+export component MainWindow inherits Window {
+    title: "WhatNode";
+    default-font-family: "Google Sans Flex";
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 560px;
+    min-height: 420px;
+    background: Theme.rail-bg;
+
+    // ---- backend bindings (unchanged contract) ----
+    in property <bool> paired: false;
+    in property <image> qr;
+    in property <bool> has-qr: false;
+    in property <string> status: "Starting…";
+    in property <[ChatItem]> chats;
+    in property <[MsgItem]> messages;
+    in property <string> selected-name: "";
+    in property <string> selected-subtitle: "";
+    in property <image> selected-avatar;
+    in property <bool> selected-has-avatar: false;
+    in property <string> selected-initial: "";
+    in property <bool> selected-is-group: false;
+    in property <string> toast: "";
+    in property <bool> offline: false;
+    in property <int> total-unread: 0;
+    in property <string> storage-info: "";
+    in property <string> version: "";
+    in property <[SearchItem]> search-results;
+    in-out property <string> search-text: "";
+    in-out property <string> selected-jid: "";
+    in-out property <string> reply-id: "";
+    in-out property <string> reply-preview: "";
+    in-out property <string> edit-id: "";
+    in-out property <string> edit-seed: "";
+    callback delete-msg(string, bool);
+    callback star(string, bool);
+    callback load-starred();
+    callback chat-action(string, string);
+    in property <[ChatItem]> archived-chats;
+    in property <bool> selected-pinned: false;
+    in property <bool> selected-muted: false;
+    in property <bool> selected-archived: false;
+    in property <bool> selected-favorite: false;
+    in property <bool> selected-unread: false;
+    in property <[SearchItem]> starred-items;
+    callback search(string);
+    callback select(string);
+    callback send(string);
+    callback retry(string);
+    callback react(string, string);
+    callback forward(string, string);
+    callback new-chat(string);
+    callback theme-changed(bool);
+
+    // ---- UI-only state ----
+    property <string> nav: "chats";            // chats | status | channels | communities | settings
+    property <string> list-sub: "";            // "" | archived
+    property <string> settings-section: "general";
+    property <bool> chat-open: false;
+    property <bool> info-open: false;
+    property <string> info-page: "contact";
+    property <string> dialog: "";              // "" | new-chat | new-group | call
+    property <string> call-kind: "Voice";
+    property <string> notice: "";
+    property <string> list-menu: "";
+    property <string> forward-id: "";
+    property <string> mute-jid: "";
+    property <string> delete-id: "";
+
+    property <bool> narrow: root.width < 760px;
+    property <length> list-w: root.narrow ? root.width - Theme.rail-w : min(max(300px, root.width * 0.32), 400px);
+    property <bool> info-inline: root.info-open && root.width >= 1100px && root.nav == "chats";
+    property <bool> info-over: root.info-open && root.width < 1100px && root.nav == "chats";
+    property <length> right-x: root.narrow ? Theme.rail-w : Theme.rail-w + root.list-w;
+    property <bool> show-list: !root.narrow || !root.chat-open;
+    property <bool> show-right: !root.narrow || root.chat-open;
+
+    public function set-dark(d: bool) {
+        Theme.dark = d;
+        Palette.color-scheme = d ? ColorScheme.dark : ColorScheme.light;
+        root.theme-changed(d);
+    }
+
+    function open-chat(jid: string) {
+        root.nav = "chats";
+        root.list-sub = "";
+        root.chat-open = true;
+        root.select(jid);
+    }
+
+    function show-notice(t: string) {
+        root.notice = t;
+    }
+
+    function go(n: string) {
+        root.chat-open = false;
+        root.list-sub = "";
+        if n == "profile" {
+            root.nav = "settings";
+            root.settings-section = "profile";
+        } else {
+            root.nav = n;
+        }
+    }
+
+    // ================= pairing screen =================
+    if !root.paired: Rectangle {
+        background: Theme.bar-bg;
+        Rectangle {
+            width: min(560px, parent.width - 32px);
+            height: min(560px, parent.height - 32px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel-bg;
+            border-radius: 14px;
+            VerticalLayout {
+                alignment: center;
+                spacing: 14px;
+                padding: 24px;
+                HorizontalLayout { alignment: center; Logo { size: 56px; } }
+                Text { text: "Link WhatNode to your phone"; color: Theme.text; font-size: 24px; horizontal-alignment: center; wrap: word-wrap; }
+                Text { text: "Open WhatsApp on your phone, go to Linked devices, choose Link a device and scan this code."; color: Theme.text2; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 276px;
+                        height: 276px;
+                        background: #ffffff;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.divider;
+                        if root.has-qr: Image { source: root.qr; width: 256px; height: 256px; image-rendering: pixelated; }
+                        if !root.has-qr: Text { text: "Waiting for QR…"; color: #667781; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                Text { text: root.status; color: Theme.text2; font-size: 13px; horizontal-alignment: center; }
+            }
+        }
+    }
+
+    // ================= main application =================
+    if root.paired: Rectangle {
+        NavRail {
+            x: 0;
+            width: Theme.rail-w;
+            nav: root.nav;
+            unread: root.total-unread;
+            initial: "W";
+            go(n) => { root.go(n); }
+        }
+
+        // ---- left column ----
+        if root.show-list: Rectangle {
+            x: Theme.rail-w;
+            width: root.list-w;
+            if root.nav == "chats" && root.list-sub == "": ChatListPanel {
+                chats: root.chats;
+                results: root.search-results;
+                selected-jid: root.selected-jid;
+                offline: root.offline;
+                search-text <=> root.search-text;
+                menu <=> root.list-menu;
+                select(j) => { root.open-chat(j); }
+                info(j) => { root.info-open = true; root.info-page = "contact"; }
+                search(q) => { root.search(q); }
+                new-chat => { root.dialog = "new-chat"; }
+                new-group => { root.dialog = "new-group"; }
+                archived => { root.list-sub = "archived"; }
+                starred => { root.list-sub = "starred"; root.load-starred(); }
+                archived-count: root.archived-chats.length;
+                chat-action(j, a) => { root.chat-action(j, a); }
+                ask-mute(j) => { root.mute-jid = j; root.dialog = "mute"; }
+            }
+            if root.nav == "chats" && root.list-sub == "archived": ArchivedPanel {
+                chats: root.archived-chats;
+                selected-jid: root.selected-jid;
+                back => { root.list-sub = ""; }
+                select(j) => { root.open-chat(j); }
+            }
+            if root.nav == "chats" && root.list-sub == "starred": StarredPanel {
+                items: root.starred-items;
+                back => { root.list-sub = ""; }
+                open(j) => { root.open-chat(j); }
+            }
+            if root.nav == "status": SectionPanel {
+                title: "Status";
+                icon: "status";
+                heading: "No status updates";
+                body: "Status updates are not supported yet.";
+            }
+            if root.nav == "channels": SectionPanel {
+                title: "Channels";
+                icon: "channel";
+                heading: "Channels";
+                body: "Following channels is not supported yet.";
+            }
+            if root.nav == "communities": SectionPanel {
+                title: "Communities";
+                icon: "people";
+                heading: "Communities";
+                body: "Communities are not supported yet.";
+            }
+            if root.nav == "settings": SettingsList {
+                section: root.settings-section;
+                initial: "W";
+                pick(s) => { root.settings-section = s; root.chat-open = true; }
+            }
+            Rectangle { x: parent.width - 1px; width: 1px; background: Theme.divider; }
+        }
+
+        // ---- right column ----
+        if root.show-right && !root.info-over: Rectangle {
+            x: root.right-x;
+            width: root.width - root.right-x - (root.info-inline ? Theme.info-w : 0px);
+            if root.nav == "chats": ChatPane {
+                messages: root.messages;
+                name: root.selected-name;
+                subtitle: root.selected-subtitle;
+                jid: root.selected-jid;
+                avatar: root.selected-avatar;
+                has-avatar: root.selected-has-avatar;
+                initial: root.selected-initial;
+                is-group: root.selected-is-group;
+                toast: root.toast;
+                show-back: root.narrow;
+                info-open: root.info-open;
+                reply-id <=> root.reply-id;
+                reply-preview <=> root.reply-preview;
+                edit-id <=> root.edit-id;
+                edit-seed <=> root.edit-seed;
+                delete-msg(i, everyone) => {
+                    if everyone { root.delete-id = i; root.dialog = "confirm-delete"; } else { root.delete-msg(i, false); }
+                }
+                send(t) => { root.send(t); }
+                retry(t) => { root.retry(t); }
+                react(i, e) => { root.react(i, e); }
+                star(i, on) => { root.star(i, on); }
+                chat-pinned: root.selected-pinned;
+                chat-muted: root.selected-muted;
+                chat-archived: root.selected-archived;
+                chat-favorite: root.selected-favorite;
+                chat-unread: root.selected-unread;
+                chat-action(a) => { root.chat-action(root.selected-jid, a); }
+                ask-mute => { root.mute-jid = root.selected-jid; root.dialog = "mute"; }
+                forward(i) => { root.forward-id = i; root.dialog = "forward"; }
+                back => { root.chat-open = false; }
+                open-info => { root.info-open = true; root.info-page = "contact"; }
+                close-chat => { root.selected-jid = ""; root.info-open = false; root.chat-open = false; }
+                call(k) => { root.call-kind = k; root.dialog = "call"; }
+                search-all(q) => { root.search-text = q; root.search(q); if root.narrow { root.chat-open = false; } }
+                soon(t) => { root.show-notice(t); }
+            }
+            if root.nav == "settings": SettingsDetail {
+                section: root.settings-section;
+                dark: Theme.dark;
+                connected: !root.offline;
+                storage-info: root.storage-info;
+                version: root.version;
+                set-dark(d) => { root.set-dark(d); }
+            }
+            if root.nav == "status": SectionDetail { icon: "status"; heading: "Share status updates"; body: "Status is not supported yet. It will appear here when the backend can send and receive it."; }
+            if root.nav == "channels": SectionDetail { icon: "channel"; heading: "Discover channels"; body: "Channels are not supported yet."; }
+            if root.nav == "communities": SectionDetail { icon: "people"; heading: "Stay connected with communities"; body: "Communities are not supported yet."; }
+        }
+
+        // ---- contact / group info ----
+        if root.info-open && root.nav == "chats" && root.selected-jid != "" && root.show-right: Rectangle {
+            x: root.info-inline ? root.width - Theme.info-w : root.right-x;
+            width: root.info-inline ? Theme.info-w : root.width - root.right-x;
+            if root.info-inline: Rectangle { width: 1px; background: Theme.divider; }
+            InfoPanel {
+                name: root.selected-name;
+                subtitle: root.selected-subtitle;
+                jid: root.selected-jid;
+                avatar: root.selected-avatar;
+                has-avatar: root.selected-has-avatar;
+                initial: root.selected-initial;
+                is-group: root.selected-is-group;
+                page <=> root.info-page;
+                close => { root.info-open = false; }
+                soon(t) => { root.show-notice(t); }
+            }
+        }
+
+        // ---- click-outside dismissal for the chat-list menus ----
+        if root.list-menu != "": TouchArea { x: 0; width: Theme.rail-w; clicked => { root.list-menu = ""; } }
+        if root.list-menu != "": TouchArea {
+            x: Theme.rail-w + root.list-w;
+            width: max(0px, root.width - Theme.rail-w - root.list-w);
+            clicked => { root.list-menu = ""; }
+        }
+
+        // ---- dialogs ----
+        if root.dialog == "new-chat": NewChatDialog {
+            chats: root.chats;
+            dismiss => { root.dialog = ""; }
+            open-number(n) => { root.dialog = ""; root.nav = "chats"; root.chat-open = true; root.new-chat(n); }
+            open-chat(j) => { root.dialog = ""; root.open-chat(j); }
+            new-group => { root.dialog = "new-group"; }
+        }
+        if root.dialog == "new-group": NewGroupDialog {
+            dismiss => { root.dialog = ""; }
+            back => { root.dialog = "new-chat"; }
+        }
+        if root.dialog == "mute": MuteDialog {
+            dismiss => { root.dialog = ""; }
+            pick(a) => { root.dialog = ""; root.chat-action(root.mute-jid, a); }
+        }
+        if root.dialog == "forward": ForwardDialog {
+            chats: root.chats;
+            dismiss => { root.dialog = ""; }
+            pick(j) => { root.dialog = ""; root.forward(root.forward-id, j); }
+        }
+        if root.dialog == "confirm-delete": ConfirmDialog {
+            title: "Delete for everyone?";
+            body: "This message will be removed for everyone in the chat. This cannot be undone.";
+            confirm-label: "Delete for everyone";
+            dismiss => { root.dialog = ""; }
+            confirm => { root.dialog = ""; root.delete-msg(root.delete-id, true); }
+        }
+        if root.dialog == "call": CallDialog {
+            kind: root.call-kind;
+            who: root.selected-name;
+            dismiss => { root.dialog = ""; }
+        }
+
+        // ---- transient notice ----
+        if root.notice != "": Rectangle {
+            width: min(nt.preferred-width + 40px, root.width - 32px);
+            height: 40px;
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 80px;
+            border-radius: 20px;
+            background: Theme.dark ? #e9edef : #111b21;
+            nt := Text { text: root.notice; color: Theme.dark ? #111b21 : #ffffff; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+            TouchArea { clicked => { root.notice = ""; } }
+        }
+        Timer {
+            interval: 3500ms;
+            running: root.notice != "";
+            triggered => { root.notice = ""; }
+        }
+    }
+}

@@ -1,0 +1,43 @@
+// Data shapes shared between Rust and the UI.
+// Fields the backend does not populate yet (pinned, muted, reply, reaction,
+// attachment) are rendered when set and are left empty by the Rust side.
+export struct SearchItem { jid: string, name: string, snippet: string }
+
+export struct ChatItem {
+    jid: string,
+    name: string,
+    last: string,
+    time: string,
+    unread: int,
+    avatar: image,
+    has-avatar: bool,
+    initial: string,
+    is-group: bool,
+    pinned: bool,
+    muted: bool,
+    favorite: bool,
+    marked-unread: bool,
+    archived: bool,
+}
+
+// status: 0 received, 1 sending, 2 failed, 3 sent
+export struct MsgItem {
+    text: string,
+    mine: bool,
+    time: string,
+    sender: string,
+    status: int,
+    day: string,
+    reply: string,
+    reaction: string,
+    attachment: string,
+    // WhatsApp message id; empty for old messages stored before ids existed (they cannot be replied to, reacted to, ...).
+    id: string,
+    starred: bool,
+    edited: bool,
+    forwarded: bool,
+    deleted: bool,
+    can-edit: bool,
+    my-reaction: string,
+    can-forward: bool,
+}

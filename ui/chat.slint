@@ -1,0 +1,445 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { MsgItem } from "types.slint";
+import { Avatar, IconButton, TextField, MenuItem, PopupPanel, Logo } from "components.slint";
+
+// One message bubble: optional sender, reply quote, attachment, text, time, state, reaction.
+component Bubble inherits Rectangle {
+    in property <MsgItem> m;
+    in property <bool> group;
+    callback retry(string);
+    background: m.mine ? Theme.bubble-out : Theme.bubble-in;
+    border-radius: 8px;
+    min-width: m.reply != "" ? 220px : 76px;
+    VerticalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        padding-top: 6px;
+        padding-bottom: 5px;
+        spacing: 2px;
+        if !m.mine && root.group && m.sender != "": Text { text: m.sender; color: Theme.link; font-size: 12px; font-weight: 600; overflow: elide; }
+        if m.forwarded: Text { text: "Forwarded"; color: Theme.bubble-meta; font-size: 11px; font-italic: true; }
+        if m.reply != "": Rectangle {
+            background: Theme.quote-bg;
+            border-radius: 6px;
+            height: 38px;
+            Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Theme.accent; }
+            Text { x: 12px; width: parent.width - 18px; text: m.reply; color: Theme.bubble-meta; font-size: 12px; vertical-alignment: center; overflow: elide; }
+        }
+        if m.attachment != "": Rectangle {
+            background: Theme.quote-bg;
+            border-radius: 6px;
+            height: 56px;
+            Icon { x: 12px; y: 16px; kind: "doc"; width: 24px; height: 24px; tint: Theme.bubble-meta; }
+            Text { x: 46px; width: parent.width - 52px; text: m.attachment; color: Theme.bubble-text; font-size: 13px; vertical-alignment: center; overflow: elide; }
+        }
+        Text { text: m.text; color: m.deleted ? Theme.bubble-meta : Theme.bubble-text; font-italic: m.deleted; wrap: word-wrap; font-size: 14px; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 4px;
+            if m.status == 2: Rectangle {
+                width: nst.preferred-width;
+                nst := Text { text: "Not sent · Retry"; color: Theme.danger; font-size: 11px; vertical-alignment: center; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.retry(m.text); } }
+            }
+            if m.status == 1: Text { text: "Sending…"; color: Theme.bubble-meta; font-size: 11px; vertical-alignment: center; }
+            if m.starred: Icon { kind: "star"; width: 12px; height: 12px; tint: Theme.bubble-meta; y: 3px; }
+            if m.edited: Text { text: "Edited"; color: Theme.bubble-meta; font-size: 11px; vertical-alignment: center; }
+            Text { text: m.time; color: Theme.bubble-meta; font-size: 11px; vertical-alignment: center; }
+            if m.status == 3: Icon { kind: "check"; width: 14px; height: 14px; tint: Theme.bubble-meta; y: 2px; }
+        }
+        if m.reaction != "": Rectangle {
+            height: 22px;
+            Rectangle {
+                x: 0;
+                width: rt.preferred-width + 12px;
+                border-radius: 11px;
+                background: Theme.popup-bg;
+                rt := Text { text: m.reaction; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+// Message composer: emoji, attachments, growing multi-line input, send / voice.
+component Composer inherits Rectangle {
+    in-out property <string> draft <=> input.text;
+    in property <string> edit-id;
+    in property <string> edit-seed;
+    callback send(string);
+    callback soon(string);
+    // Entering edit mode loads the message text into the input; leaving it empties the input again.
+    changed edit-id => { input.text = self.edit-id != "" ? self.edit-seed : ""; }
+    property <string> popup: "";   // "", "emoji", "attach"
+    property <[string]> emojis: ["😀", "😂", "😍", "😊", "😉", "😎", "🥰", "😘", "🤔", "😢", "😭", "😡", "👍", "👎", "🙏", "👏", "🎉", "🔥", "😅", "💯", "✅", "❌", "🙌", "🤝"];
+
+    background: Theme.bar-bg;
+    height: clamp(input.preferred-height, 22px, 110px) + 28px;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 4px;
+        IconButton { y: parent.height - self.height - 10px; kind: "emoji"; active: root.popup == "emoji"; clicked => { root.popup = root.popup == "emoji" ? "" : "emoji"; } }
+        IconButton { y: parent.height - self.height - 10px; kind: "attach"; active: root.popup == "attach"; clicked => { root.popup = root.popup == "attach" ? "" : "attach"; } }
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.input-bg;
+            border-radius: 20px;
+            Rectangle {
+                background: Theme.dark ? #1c1d21 : #ffffff;
+                border-radius: 20px;
+            }
+            input := TextInput {
+                x: 14px;
+                width: parent.width - 28px;
+                y: (parent.height - self.height) / 2;
+                height: clamp(self.preferred-height, 22px, 110px);
+                single-line: false;
+                wrap: word-wrap;
+                color: Theme.text;
+                font-size: 15px;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.text-on-accent;
+                key-pressed(e) => {
+                    if e.text == Key.Return && !e.modifiers.shift {
+                        if self.text != "" { root.send(self.text); self.text = ""; }
+                        return accept;
+                    }
+                    if e.text == Key.Escape { root.popup = ""; return accept; }
+                    return reject;
+                }
+            }
+            if input.text == "": Text {
+                x: 14px;
+                text: "Type a message";
+                color: Theme.text2;
+                font-size: 15px;
+                vertical-alignment: center;
+            }
+        }
+        if input.text != "": IconButton {
+            y: parent.height - self.height - 10px;
+            kind: "send";
+            tint: Theme.accent;
+            clicked => { root.send(input.text); input.text = ""; }
+        }
+        if input.text == "": IconButton {
+            y: parent.height - self.height - 10px;
+            kind: "mic";
+            clicked => { root.soon("Voice messages are not supported yet"); }
+        }
+    }
+
+    if root.popup != "": TouchArea {
+        y: -2000px;
+        height: 2000px + parent.height;
+        width: parent.width;
+        clicked => { root.popup = ""; }
+    }
+    if root.popup == "emoji": PopupPanel {
+        x: 10px;
+        y: -self.height - 6px;
+        width: 8 * 38px + 16px;
+        height: 3 * 38px + 16px;
+        for e[i] in root.emojis: Rectangle {
+            x: 8px + mod(i, 8) * 38px;
+            y: 8px + floor(i / 8) * 38px;
+            width: 38px;
+            height: 38px;
+            border-radius: 8px;
+            background: ea.has-hover ? Theme.hover : transparent;
+            Text { text: e; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
+            ea := TouchArea { clicked => { input.text = input.text + e; } }
+        }
+    }
+    if root.popup == "attach": PopupPanel {
+        x: 56px;
+        y: -self.height - 6px;
+        width: 220px;
+        height: 5 * 40px + 12px;
+        VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            MenuItem { label: "Document"; icon: "doc"; clicked => { root.popup = ""; root.soon("Sending documents is not supported yet"); } }
+            MenuItem { label: "Photos & videos"; icon: "image"; clicked => { root.popup = ""; root.soon("Sending photos and videos is not supported yet"); } }
+            MenuItem { label: "Contact"; icon: "person"; clicked => { root.popup = ""; root.soon("Sharing contacts is not supported yet"); } }
+            MenuItem { label: "Poll"; icon: "channel"; clicked => { root.popup = ""; root.soon("Polls are not supported yet"); } }
+            MenuItem { label: "Sticker"; icon: "emoji"; clicked => { root.popup = ""; root.soon("Stickers are not supported yet"); } }
+        }
+    }
+}
+
+// Right-hand conversation panel (header, messages, composer) and the empty state.
+export component ChatPane inherits Rectangle {
+    in property <[MsgItem]> messages;
+    in property <string> name;
+    in property <string> subtitle;
+    in property <string> jid;
+    in property <image> avatar;
+    in property <bool> has-avatar;
+    in property <string> initial;
+    in property <bool> is-group;
+    in property <string> toast;
+    in property <bool> show-back: false;
+    in property <bool> info-open: false;
+    // Composer mode, shared with the backend: the backend reads and clears these when sending.
+    in-out property <string> reply-id;
+    in-out property <string> reply-preview;
+    in-out property <string> edit-id;
+    in-out property <string> edit-seed;
+    callback delete-msg(string, bool);
+    callback send(string);
+    callback retry(string);
+    callback react(string, string);
+    callback forward(string);
+    callback star(string, bool);
+    callback chat-action(string);
+    callback ask-mute();
+    in property <bool> chat-pinned;
+    in property <bool> chat-muted;
+    in property <bool> chat-archived;
+    in property <bool> chat-favorite;
+    in property <bool> chat-unread;
+    callback back();
+    callback open-info();
+    callback close-chat();
+    callback call(string);
+    callback search-all(string);
+    callback soon(string);
+
+    property <bool> searching: false;
+    property <bool> menu: false;
+    property <[string]> quick-reactions: ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+    property <MsgItem> ctx;                 // message the context menu is open for
+    property <bool> msg-menu: false;
+    property <length> msg-menu-y;
+
+    background: Theme.chat-bg;
+
+    if root.jid == "": Rectangle {
+        background: Theme.bar-bg;
+        VerticalLayout {
+            alignment: center;
+            spacing: 14px;
+            HorizontalLayout { alignment: center; Logo { size: 88px; } }
+            Text { text: "WhatNode"; color: Theme.text; font-size: 30px; horizontal-alignment: center; }
+            Text {
+                text: "Select a chat to start messaging.\nYour messages stay on this computer, encrypted in transit.";
+                color: Theme.text2;
+                font-size: 14px;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    if root.jid != "": VerticalLayout {
+        Rectangle {
+            height: Theme.header-h;
+            background: Theme.header-bg;
+            if root.show-back: IconButton { x: 8px; y: 12px; kind: "back"; clicked => { root.back(); } }
+            Rectangle {
+                x: root.show-back ? 52px : 0px;
+                width: parent.width - self.x - 170px;
+                Avatar { x: 14px; y: 10px; size: 44px; src: root.avatar; has: root.has-avatar; initial: root.initial; group: root.is-group; }
+                Text { x: 70px; y: root.subtitle != "" ? 12px : 0px; height: root.subtitle != "" ? 22px : parent.height; width: parent.width - 76px; text: root.name; color: Theme.text; font-size: 16px; vertical-alignment: center; overflow: elide; }
+                if root.subtitle != "": Text { x: 70px; y: 34px; width: parent.width - 76px; text: root.subtitle; color: Theme.text2; font-size: 12px; overflow: elide; }
+                TouchArea { clicked => { root.open-info(); } }
+            }
+            IconButton { x: parent.width - 164px; y: 12px; kind: "video"; clicked => { root.call("Video"); } }
+            IconButton { x: parent.width - 120px; y: 12px; kind: "call"; clicked => { root.call("Voice"); } }
+            IconButton { x: parent.width - 76px; y: 12px; kind: "search"; active: root.searching; clicked => { root.searching = !root.searching; } }
+            IconButton { x: parent.width - 40px - 8px + 4px; y: 12px; kind: "more"; active: root.menu; clicked => { root.menu = true; } }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+        }
+        if root.searching: Rectangle {
+            height: 52px;
+            background: Theme.header-bg;
+            TextField {
+                x: 16px;
+                width: parent.width - 32px;
+                y: 8px;
+                icon: "search";
+                placeholder: "Search messages in all chats";
+                edited(t) => { root.search-all(t); }
+            }
+        }
+        if root.toast != "": Rectangle {
+            height: 32px;
+            background: Theme.danger;
+            Text { text: root.toast; color: #ffffff; font-size: 12px; overflow: elide; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        ListView {
+            changed content-height => { self.content-y = min(0px, self.visible-height - self.content-height); }
+            for m in root.messages: Rectangle {
+                height: (m.day != "" ? 40px : 0px) + bubble.preferred-height + 6px;
+                if m.day != "": Rectangle {
+                    y: 8px;
+                    height: 26px;
+                    width: dt.preferred-width + 24px;
+                    x: (parent.width - self.width) / 2;
+                    border-radius: 8px;
+                    background: Theme.popup-bg;
+                    dt := Text { text: m.day; color: Theme.text2; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                bubble := Bubble {
+                    m: m;
+                    group: root.is-group;
+                    retry(t) => { root.retry(t); }
+                    width: min(self.preferred-width, parent.width * 0.68);
+                    height: self.preferred-height;
+                    x: m.mine ? parent.width - self.width - 20px : 20px;
+                    y: (m.day != "" ? 40px : 0px) + 3px;
+                }
+                TouchArea {
+                    x: bubble.x;
+                    y: bubble.y;
+                    width: bubble.width;
+                    height: bubble.height - (m.status == 2 ? 18px : 0px);
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                            root.ctx = m;
+                            root.msg-menu-y = min(max(self.absolute-position.y - root.absolute-position.y + 10px, 60px), root.height - 370px);
+                            root.msg-menu = true;
+                        }
+                    }
+                }
+            }
+        }
+        if root.reply-id != "": Rectangle {
+            height: 54px;
+            background: Theme.bar-bg;
+            Rectangle {
+                x: 12px;
+                width: parent.width - 24px;
+                y: 6px;
+                height: 42px;
+                background: Theme.quote-bg;
+                border-radius: 8px;
+                Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Theme.accent; }
+                Text { x: 14px; y: 4px; width: parent.width - 56px; text: "Replying"; color: Theme.accent-text; font-size: 12px; font-weight: 600; }
+                Text { x: 14px; y: 21px; width: parent.width - 56px; text: root.reply-preview; color: Theme.text2; font-size: 13px; overflow: elide; }
+                IconButton { x: parent.width - 40px; y: 1px; kind: "close"; clicked => { root.reply-id = ""; root.reply-preview = ""; } }
+            }
+        }
+        if root.edit-id != "": Rectangle {
+            height: 54px;
+            background: Theme.bar-bg;
+            Rectangle {
+                x: 12px;
+                width: parent.width - 24px;
+                y: 6px;
+                height: 42px;
+                background: Theme.quote-bg;
+                border-radius: 8px;
+                Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Theme.accent; }
+                Text { x: 14px; y: 4px; width: parent.width - 56px; text: "Editing message"; color: Theme.accent-text; font-size: 12px; font-weight: 600; }
+                Text { x: 14px; y: 21px; width: parent.width - 56px; text: root.edit-seed; color: Theme.text2; font-size: 13px; overflow: elide; }
+                IconButton { x: parent.width - 40px; y: 1px; kind: "close"; clicked => { root.edit-id = ""; } }
+            }
+        }
+        composer := Composer {
+            edit-id: root.edit-id;
+            edit-seed: root.edit-seed;
+            send(t) => { root.send(t); }
+            soon(t) => { root.soon(t); }
+        }
+    }
+
+    if root.msg-menu: TouchArea { clicked => { root.msg-menu = false; } }
+    if root.msg-menu: PopupPanel {
+        x: root.ctx.mine ? parent.width - self.width - 24px : 24px;
+        y: root.msg-menu-y;
+        width: 252px;
+        height: 46px + 6 * 40px + 12px;
+        VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            Rectangle {
+                height: 46px;
+                for e[i] in root.quick-reactions: Rectangle {
+                    x: 6px + i * 40px;
+                    y: 3px;
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 19px;
+                    background: root.ctx.my-reaction == e ? Theme.selected : (ra.has-hover ? Theme.hover : transparent);
+                    opacity: root.ctx.id != "" && !root.ctx.deleted && root.ctx.status != 1 && root.ctx.status != 2 ? 1.0 : 0.35;
+                    Text { text: e; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
+                    ra := TouchArea {
+                        enabled: root.ctx.id != "" && !root.ctx.deleted && root.ctx.status != 1 && root.ctx.status != 2;
+                        clicked => { root.msg-menu = false; root.react(root.ctx.id, e); }
+                    }
+                }
+            }
+            MenuItem {
+                label: "Reply";
+                icon: "back";
+                enabled: root.ctx.id != "" && !root.ctx.deleted && root.ctx.status != 1 && root.ctx.status != 2;
+                hint: root.ctx.id == "" ? "no id" : "";
+                clicked => {
+                    root.msg-menu = false;
+                    root.reply-id = root.ctx.id;
+                    root.reply-preview = root.ctx.text;
+                }
+            }
+            MenuItem {
+                label: "Forward";
+                icon: "send";
+                enabled: root.ctx.can-forward;
+                hint: root.ctx.can-forward ? "" : "text only";
+                clicked => { root.msg-menu = false; root.forward(root.ctx.id); }
+            }
+            MenuItem {
+                label: root.ctx.starred ? "Unstar" : "Star";
+                icon: "star";
+                enabled: root.ctx.id != "" && !root.ctx.deleted && root.ctx.status != 1 && root.ctx.status != 2;
+                clicked => { root.msg-menu = false; root.star(root.ctx.id, !root.ctx.starred); }
+            }
+            MenuItem {
+                label: "Edit";
+                icon: "edit";
+                enabled: root.ctx.can-edit;
+                hint: root.ctx.can-edit ? "" : (root.ctx.mine ? "15 min limit" : "yours only");
+                clicked => { root.msg-menu = false; root.reply-id = ""; root.edit-seed = root.ctx.text; root.edit-id = root.ctx.id; }
+            }
+            MenuItem {
+                label: "Delete for me";
+                icon: "close";
+                enabled: root.ctx.id != "" && root.ctx.status != 1 && root.ctx.status != 2;
+                clicked => { root.msg-menu = false; root.delete-msg(root.ctx.id, false); }
+            }
+            MenuItem {
+                label: "Delete for everyone";
+                icon: "close";
+                danger: true;
+                enabled: root.ctx.mine && root.ctx.id != "" && !root.ctx.deleted && root.ctx.status == 3;
+                hint: root.ctx.mine ? "" : "yours only";
+                clicked => { root.msg-menu = false; root.delete-msg(root.ctx.id, true); }
+            }
+        }
+    }
+
+    if root.menu: TouchArea { clicked => { root.menu = false; } }
+    if root.menu: PopupPanel {
+        x: parent.width - 240px - 12px;
+        y: 58px;
+        width: 240px;
+        height: 9 * 40px + 12px;
+        VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            MenuItem { label: root.is-group ? "Group info" : "Contact info"; icon: "info"; clicked => { root.menu = false; root.open-info(); } }
+            MenuItem { label: "Search"; icon: "search"; clicked => { root.menu = false; root.searching = true; } }
+            MenuItem { label: root.chat-pinned ? "Unpin chat" : "Pin chat"; icon: "pin"; clicked => { root.menu = false; root.chat-action(root.chat-pinned ? "unpin" : "pin"); } }
+            MenuItem { label: root.chat-muted ? "Unmute notifications" : "Mute notifications"; icon: "mute"; clicked => { root.menu = false; if root.chat-muted { root.chat-action("unmute"); } else { root.ask-mute(); } } }
+            MenuItem { label: root.chat-archived ? "Unarchive chat" : "Archive chat"; icon: "archive"; clicked => { root.menu = false; root.chat-action(root.chat-archived ? "unarchive" : "archive"); } }
+            MenuItem { label: root.chat-favorite ? "Remove from favorites" : "Add to favorites"; icon: "star"; clicked => { root.menu = false; root.chat-action(root.chat-favorite ? "unfav" : "fav"); } }
+            MenuItem { label: root.chat-unread ? "Mark as read" : "Mark as unread"; icon: "check"; clicked => { root.menu = false; root.chat-action(root.chat-unread ? "read" : "unread"); } }
+            MenuItem { label: "Close chat"; icon: "close"; clicked => { root.menu = false; root.close-chat(); } }
+        }
+    }
+}

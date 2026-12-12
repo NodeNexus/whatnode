@@ -1,0 +1,203 @@
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { Avatar, ListRow, Toggle, ScreenHeader, Divider, Logo } from "components.slint";
+
+// Left column: list of settings sections.
+export component SettingsList inherits Rectangle {
+    in-out property <string> section: "general";
+    in property <string> initial: "W";
+    callback pick(string);
+    background: Theme.panel-bg;
+    VerticalLayout {
+        Rectangle {
+            height: Theme.header-h;
+            Text { x: 20px; text: "Settings"; color: Theme.text; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+        }
+        Divider { }
+        Rectangle {
+            height: 88px;
+            Avatar { x: 18px; y: 16px; size: 56px; initial: root.initial; }
+            Text { x: 90px; y: 24px; text: "WhatNode"; color: Theme.text; font-size: 17px; }
+            Text { x: 90px; y: 48px; text: "Linked device"; color: Theme.text2; font-size: 13px; }
+            if root.section == "profile": Rectangle { background: #00000000; }
+            TouchArea { clicked => { root.pick("profile"); } }
+        }
+        Divider { }
+        ListRow { icon: "theme"; title: "General"; selected: root.section == "general"; clicked => { root.pick("general"); } }
+        ListRow { icon: "person"; title: "Account"; selected: root.section == "account"; clicked => { root.pick("account"); } }
+        ListRow { icon: "lock"; title: "Privacy"; selected: root.section == "privacy"; clicked => { root.pick("privacy"); } }
+        ListRow { icon: "chat"; title: "Chats"; selected: root.section == "chats"; clicked => { root.pick("chats"); } }
+        ListRow { icon: "bell"; title: "Notifications"; selected: root.section == "notifications"; clicked => { root.pick("notifications"); } }
+        ListRow { icon: "storage"; title: "Storage and data"; selected: root.section == "storage"; clicked => { root.pick("storage"); } }
+        ListRow { icon: "keyboard"; title: "Keyboard shortcuts"; selected: root.section == "shortcuts"; clicked => { root.pick("shortcuts"); } }
+        ListRow { icon: "help"; title: "Help and support"; selected: root.section == "help"; clicked => { root.pick("help"); } }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+component Section inherits Rectangle {
+    in property <string> title;
+    height: 44px;
+    Text { x: 28px; text: root.title; color: Theme.accent-text; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+}
+
+component Line inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: 52px;
+    Text { x: 28px; y: 8px; text: root.label; color: Theme.text; font-size: 15px; }
+    Text { x: 28px; y: 29px; width: parent.width - 56px; text: root.value; color: Theme.text2; font-size: 13px; overflow: elide; }
+}
+
+component SwitchLine inherits Rectangle {
+    in property <string> label;
+    in property <string> note: "Not supported yet";
+    in property <bool> on;
+    height: 56px;
+    Text { x: 28px; y: 9px; text: root.label; color: Theme.text; font-size: 15px; }
+    Text { x: 28px; y: 31px; text: root.note; color: Theme.text2; font-size: 12px; }
+    Toggle { x: parent.width - self.width - 28px; y: 17px; on: root.on; enabled: false; }
+}
+
+component ThemeCard inherits Rectangle {
+    in property <string> label;
+    in property <bool> dark-card;
+    in property <bool> picked;
+    callback clicked();
+    width: 150px;
+    height: 100px;
+    border-radius: 10px;
+    background: root.dark-card ? #000000 : #efeae2;
+    border-width: root.picked ? 3px : 1px;
+    border-color: root.picked ? Theme.accent : Theme.divider;
+    Rectangle { x: 14px; y: 16px; width: 70px; height: 18px; border-radius: 6px; background: root.dark-card ? #17181c : #ffffff; }
+    Rectangle { x: 66px; y: 42px; width: 70px; height: 18px; border-radius: 6px; background: root.dark-card ? #005c4b : #d9fdd3; }
+    Text { x: 0; y: 72px; width: parent.width; text: root.label; color: root.dark-card ? #f8f9fa : #111b21; font-size: 13px; horizontal-alignment: center; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+// Right column: detail of the selected settings section.
+export component SettingsDetail inherits Rectangle {
+    in property <string> section: "general";
+    in property <bool> dark;
+    in property <bool> connected;
+    in property <string> storage-info;
+    in property <string> version;
+    callback set-dark(bool);
+    background: Theme.chat-bg;
+
+    Rectangle {
+        background: Theme.panel-bg;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                height: Theme.header-h;
+                Text {
+                    x: 28px;
+                    text: root.section == "profile" ? "Profile" : root.section == "general" ? "General" : root.section == "account" ? "Account" : root.section == "privacy" ? "Privacy" : root.section == "chats" ? "Chats" : root.section == "notifications" ? "Notifications" : root.section == "storage" ? "Storage and data" : root.section == "shortcuts" ? "Keyboard shortcuts" : "Help and support";
+                    color: Theme.text;
+                    font-size: 20px;
+                    vertical-alignment: center;
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+            }
+
+            if root.section == "profile": VerticalLayout {
+                Rectangle {
+                    height: 160px;
+                    Avatar { size: 110px; x: 28px; y: 24px; initial: "W"; }
+                    Text { x: 160px; y: 56px; text: "WhatNode"; color: Theme.text; font-size: 22px; }
+                    Text { x: 160px; y: 90px; text: "This computer, linked as a companion device"; color: Theme.text2; font-size: 13px; }
+                }
+                Line { label: "Name and about"; value: "Managed on your phone. Editing the profile from this app is not supported yet."; }
+                Line { label: "Profile photo"; value: "Managed on your phone."; }
+            }
+
+            if root.section == "general": VerticalLayout {
+                Section { title: "Theme"; }
+                Rectangle {
+                    height: 124px;
+                    HorizontalLayout {
+                        x: 28px;
+                        spacing: 16px;
+                        alignment: start;
+                        ThemeCard { label: "Light"; dark-card: false; picked: !root.dark; clicked => { root.set-dark(false); } }
+                        ThemeCard { label: "Dark"; dark-card: true; picked: root.dark; clicked => { root.set-dark(true); } }
+                    }
+                }
+                Divider { }
+                Section { title: "Startup"; }
+                SwitchLine { label: "Start WhatNode at login"; }
+                SwitchLine { label: "Minimize to the system tray"; }
+            }
+
+            if root.section == "account": VerticalLayout {
+                Line { label: "Connection"; value: root.connected ? "Connected" : "Reconnecting…"; }
+                Line { label: "Linked device"; value: "WhatNode on this computer"; }
+                Line { label: "Session data"; value: "Stored locally in %APPDATA%\\WhatsRust"; }
+                Divider { }
+                Line { label: "Log out"; value: "Not available here. Unlink this device from your phone: Settings, Linked devices."; }
+            }
+
+            if root.section == "privacy": VerticalLayout {
+                Line { label: "End-to-end encryption"; value: "Handled by the protocol library for every message."; }
+                Line { label: "Last seen, profile photo, read receipts"; value: "Managed on your phone. Not readable or editable from this app yet."; }
+                Line { label: "Blocked contacts"; value: "Not supported yet."; }
+            }
+
+            if root.section == "chats": VerticalLayout {
+                Section { title: "Display"; }
+                Rectangle {
+                    height: 124px;
+                    HorizontalLayout {
+                        x: 28px;
+                        spacing: 16px;
+                        alignment: start;
+                        ThemeCard { label: "Light"; dark-card: false; picked: !root.dark; clicked => { root.set-dark(false); } }
+                        ThemeCard { label: "Dark"; dark-card: true; picked: root.dark; clicked => { root.set-dark(true); } }
+                    }
+                }
+                Divider { }
+                Section { title: "Composer"; }
+                Line { label: "Enter sends the message"; value: "Press Shift+Enter for a new line."; }
+                Line { label: "Chat history"; value: "Stored in a local database and searchable."; }
+            }
+
+            if root.section == "notifications": VerticalLayout {
+                Section { title: "Desktop notifications"; }
+                SwitchLine { label: "Message notifications"; }
+                SwitchLine { label: "Show message preview"; }
+                SwitchLine { label: "Notification sounds"; }
+            }
+
+            if root.section == "storage": VerticalLayout {
+                Section { title: "On this computer"; }
+                Rectangle {
+                    height: 120px;
+                    Text { x: 28px; y: 4px; width: parent.width - 56px; text: root.storage-info; color: Theme.text; font-size: 14px; wrap: word-wrap; }
+                }
+                Divider { }
+                Line { label: "Media auto-download"; value: "Not supported yet."; }
+            }
+
+            if root.section == "shortcuts": VerticalLayout {
+                Line { label: "Enter"; value: "Send the message"; }
+                Line { label: "Shift + Enter"; value: "New line in the message box"; }
+                Line { label: "Esc (in the message box)"; value: "Close the emoji or attachment menu"; }
+                Line { label: "Right-click a chat"; value: "Open the chat menu"; }
+            }
+
+            if root.section == "help": VerticalLayout {
+                Rectangle {
+                    height: 120px;
+                    Logo { x: 28px; y: 24px; size: 64px; }
+                    Text { x: 108px; y: 32px; text: "WhatNode"; color: Theme.text; font-size: 22px; }
+                    Text { x: 108px; y: 64px; text: "Version " + root.version; color: Theme.text2; font-size: 13px; }
+                }
+                Line { label: "Unofficial client"; value: "WhatNode is not affiliated with WhatsApp or Meta. Using unofficial clients may breach the WhatsApp terms."; }
+                Line { label: "Built with"; value: "Rust, Slint and the whatsapp-rust protocol library."; }
+                Line { label: "Log file"; value: "%APPDATA%\\WhatsRust\\app.log (set WHATSRUST_LOG=debug for details)"; }
+            }
+        }
+    }
+}

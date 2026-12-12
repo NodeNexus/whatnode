@@ -1,0 +1,226 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { ChatItem } from "types.slint";
+import { Avatar, IconButton, TextField, Divider } from "components.slint";
+
+// Modal frame: dimmed backdrop + centered card with title bar.
+export component Modal inherits Rectangle {
+    in property <string> title;
+    in property <length> card-w: 420px;
+    in property <length> card-h: 360px;
+    callback dismiss();
+    background: Theme.scrim;
+    TouchArea { clicked => { root.dismiss(); } }
+    Rectangle {
+        width: min(root.card-w, parent.width - 32px);
+        height: min(root.card-h, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.popup-bg;
+        border-radius: 12px;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000080;
+        TouchArea { }
+        VerticalLayout {
+            Rectangle {
+                height: 56px;
+                Text { x: 20px; text: root.title; color: Theme.text; font-size: 18px; vertical-alignment: center; }
+                IconButton { x: parent.width - 48px; y: 8px; kind: "close"; clicked => { root.dismiss(); } }
+            }
+            @children
+        }
+    }
+}
+
+// New chat: type a number or pick an existing chat.
+export component NewChatDialog inherits Modal {
+    in property <[ChatItem]> chats;
+    callback open-number(string);
+    callback open-chat(string);
+    callback new-group();
+    title: "New chat";
+    card-h: 520px;
+
+    Rectangle {
+        VerticalLayout {
+            spacing: 10px;
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 14px;
+            TextField {
+                icon: "add";
+                placeholder: "Phone number with country code, then Enter";
+                accepted(t) => { if t != "" { root.open-number(t); } }
+            }
+            Rectangle {
+                height: 48px;
+                background: gt.has-hover ? Theme.hover : transparent;
+                border-radius: 8px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    spacing: 16px;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        y: 5px;
+                        border-radius: 19px;
+                        background: Theme.accent;
+                        Icon { kind: "people"; tint: #ffffff; width: 20px; height: 20px; x: 9px; y: 9px; }
+                    }
+                    Text { text: "New group"; color: Theme.text; font-size: 15px; vertical-alignment: center; }
+                }
+                gt := TouchArea { clicked => { root.new-group(); } }
+            }
+            Text { text: "Recent chats"; color: Theme.accent-text; font-size: 13px; }
+            ListView {
+                for c in root.chats: Rectangle {
+                    height: 56px;
+                    border-radius: 8px;
+                    background: ta.has-hover ? Theme.hover : transparent;
+                    Avatar { x: 8px; y: 7px; size: 42px; src: c.avatar; has: c.has-avatar; initial: c.initial; group: c.is-group; }
+                    Text { x: 62px; width: parent.width - 70px; text: c.name; color: Theme.text; font-size: 15px; vertical-alignment: center; overflow: elide; }
+                    ta := TouchArea { clicked => { root.open-chat(c.jid); } }
+                }
+            }
+        }
+    }
+}
+
+// How long to mute a chat.
+export component MuteDialog inherits Modal {
+    callback pick(string);
+    title: "Mute notifications";
+    card-h: 270px;
+    Rectangle {
+        VerticalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            for o in [{ k: "mute-8h", t: "8 hours" }, { k: "mute-1w", t: "1 week" }, { k: "mute-always", t: "Always" }]: Rectangle {
+                height: 52px;
+                border-radius: 8px;
+                background: ma.has-hover ? Theme.hover : transparent;
+                Text { x: 16px; text: o.t; color: Theme.text; font-size: 15px; vertical-alignment: center; }
+                ma := TouchArea { clicked => { root.pick(o.k); } }
+            }
+        }
+    }
+}
+
+// Confirmation for an action that cannot be undone.
+export component ConfirmDialog inherits Modal {
+    in property <string> body;
+    in property <string> confirm-label: "Delete";
+    callback confirm();
+    card-h: 200px;
+    Rectangle {
+        VerticalLayout {
+            padding: 20px;
+            padding-top: 0px;
+            spacing: 18px;
+            Text { text: root.body; color: Theme.text2; font-size: 14px; wrap: word-wrap; }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 12px;
+                Rectangle {
+                    width: 90px; height: 38px; border-radius: 19px;
+                    background: cancel-ta.has-hover ? Theme.hover : transparent;
+                    border-width: 1px; border-color: Theme.divider;
+                    Text { text: "Cancel"; color: Theme.text; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                    cancel-ta := TouchArea { clicked => { root.dismiss(); } }
+                }
+                Rectangle {
+                    width: max(90px, ct.preferred-width + 32px); height: 38px; border-radius: 19px;
+                    background: Theme.danger;
+                    ct := Text { text: root.confirm-label; color: #ffffff; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { root.confirm(); } }
+                }
+            }
+        }
+    }
+}
+
+// Forward a message: pick the chat to send it to.
+export component ForwardDialog inherits Modal {
+    in property <[ChatItem]> chats;
+    callback pick(string);
+    title: "Forward message to";
+    card-h: 480px;
+    Rectangle {
+        ListView {
+            for c in root.chats: Rectangle {
+                height: 56px;
+                background: ta.has-hover ? Theme.hover : transparent;
+                Avatar { x: 16px; y: 7px; size: 42px; src: c.avatar; has: c.has-avatar; initial: c.initial; group: c.is-group; }
+                Text { x: 70px; width: parent.width - 86px; text: c.name; color: Theme.text; font-size: 15px; vertical-alignment: center; overflow: elide; }
+                ta := TouchArea { clicked => { root.pick(c.jid); } }
+            }
+        }
+    }
+}
+
+// Group creation: the form is shown, creation is not wired to the backend.
+export component NewGroupDialog inherits Modal {
+    callback back();
+    title: "New group";
+    card-h: 330px;
+    Rectangle {
+        VerticalLayout {
+            spacing: 12px;
+            padding: 20px;
+            padding-top: 4px;
+            TextField { placeholder: "Group name"; }
+            Text {
+                text: "Creating groups is not supported yet. This form is ready for when the backend can create them.";
+                color: Theme.text2;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                Rectangle {
+                    width: 90px;
+                    height: 36px;
+                    border-radius: 18px;
+                    background: bk.has-hover ? Theme.hover : transparent;
+                    Text { text: "Back"; color: Theme.accent-text; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                    bk := TouchArea { clicked => { root.back(); } }
+                }
+                Rectangle {
+                    width: 90px;
+                    height: 36px;
+                    border-radius: 18px;
+                    background: Theme.selected;
+                    Text { text: "Create"; color: Theme.text2; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+    }
+}
+
+// Voice / video call placeholder.
+export component CallDialog inherits Modal {
+    in property <string> kind: "Voice";
+    in property <string> who;
+    title: root.kind + " call";
+    card-h: 270px;
+    Rectangle {
+        VerticalLayout {
+            alignment: center;
+            spacing: 10px;
+            padding: 24px;
+            HorizontalLayout { alignment: center; Icon { kind: root.kind == "Video" ? "video" : "call"; width: 44px; height: 44px; tint: Theme.accent-text; } }
+            Text { text: root.who; color: Theme.text; font-size: 17px; horizontal-alignment: center; overflow: elide; }
+            Text {
+                text: "Calls are not supported in WhatNode yet. Use your phone to call this contact.";
+                color: Theme.text2;
+                font-size: 13px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

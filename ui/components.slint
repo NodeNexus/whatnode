@@ -1,0 +1,273 @@
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+
+// Round avatar: picture when available, otherwise a group glyph or the initial.
+export component Avatar inherits Rectangle {
+    in property <image> src;
+    in property <bool> has;
+    in property <string> initial;
+    in property <bool> group: false;
+    in property <length> size: 48px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: Theme.dark ? #3a3b40 : #b6bfc4;
+    clip: true;
+    if root.has: Image { source: root.src; width: root.width; height: root.height; image-fit: cover; }
+    if !root.has && root.group: Icon {
+        kind: "people";
+        tint: #ffffff;
+        width: root.size * 0.55;
+        height: root.size * 0.55;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    if !root.has && !root.group: Text {
+        text: root.initial;
+        color: #ffffff;
+        font-size: root.size * 0.42;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Circular icon button with hover state.
+export component IconButton inherits Rectangle {
+    in property <string> kind;
+    in property <color> tint: Theme.text2;
+    in property <length> size: 40px;
+    in property <length> glyph: 22px;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: root.active ? Theme.selected : (ta.has-hover && root.enabled ? Theme.hover : transparent);
+    Icon {
+        kind: root.kind;
+        tint: root.tint;
+        width: root.glyph;
+        height: root.glyph;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Single-line text field with placeholder and optional leading icon.
+export component TextField inherits Rectangle {
+    in property <string> placeholder;
+    in property <string> icon: "";
+    in-out property <string> text <=> ti.text;
+    in property <length> radius: Theme.radius;
+    callback edited(string);
+    callback accepted(string);
+    height: 36px;
+    border-radius: root.radius;
+    background: Theme.input-bg;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        if root.icon != "": Icon { kind: root.icon; width: 18px; height: 18px; y: (parent.height - self.height) / 2; }
+        Rectangle {
+            ti := TextInput {
+                x: 0;
+                width: parent.width;
+                height: self.preferred-height;
+                y: (parent.height - self.height) / 2;
+                color: Theme.text;
+                font-size: 14px;
+                single-line: true;
+                selection-background-color: Theme.accent;
+                selection-foreground-color: Theme.text-on-accent;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+            }
+            if ti.text == "": Text {
+                width: parent.width;
+                horizontal-alignment: left;
+                text: root.placeholder;
+                color: Theme.text2;
+                font-size: 14px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Filter / tab chip.
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+    height: 30px;
+    border-radius: 15px;
+    background: root.active ? Theme.accent-soft : (ta.has-hover ? Theme.selected : Theme.input-bg);
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        Text {
+            text: root.label;
+            font-size: 13px;
+            color: root.active ? Theme.accent-text : Theme.text2;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Row inside a popup menu.
+export component MenuItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon: "";
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    in property <string> hint: "";
+    callback clicked();
+    height: 40px;
+    background: ta.has-hover && root.enabled ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 14px;
+        if root.icon != "": Icon {
+            kind: root.icon;
+            width: 20px;
+            height: 20px;
+            tint: root.danger ? Theme.danger : Theme.text2;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.label;
+            font-size: 14px;
+            color: !root.enabled ? Theme.text2 : (root.danger ? Theme.danger : Theme.text);
+            vertical-alignment: center;
+        }
+        if root.hint != "": Text { text: root.hint; font-size: 11px; color: Theme.text2; vertical-alignment: center; }
+    }
+    ta := TouchArea { clicked => { if root.enabled { root.clicked(); } } }
+}
+
+// Floating panel used by menus and pickers.
+export component PopupPanel inherits Rectangle {
+    background: Theme.popup-bg;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.divider;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000055;
+    drop-shadow-offset-y: 4px;
+}
+
+// Centered explanatory state for screens or lists with nothing to show.
+export component EmptyState inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> body;
+    VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+        padding: 32px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 84px;
+                height: 84px;
+                border-radius: 42px;
+                background: Theme.input-bg;
+                Icon { kind: root.icon; width: 40px; height: 40px; x: 22px; y: 22px; tint: Theme.text2; }
+            }
+        }
+        Text { text: root.title; color: Theme.text; font-size: 20px; horizontal-alignment: center; wrap: word-wrap; }
+        Text { text: root.body; color: Theme.text2; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+    }
+}
+
+// Section title bar with back/close control.
+export component ScreenHeader inherits Rectangle {
+    in property <string> title;
+    in property <string> lead: "back";
+    callback lead-clicked();
+    height: Theme.header-h;
+    background: Theme.header-bg;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        IconButton { kind: root.lead; y: (parent.height - self.height) / 2; clicked => { root.lead-clicked(); } }
+        Text { text: root.title; color: Theme.text; font-size: 18px; vertical-alignment: center; }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+}
+
+// Navigation row for settings and info lists.
+export component ListRow inherits Rectangle {
+    in property <string> icon: "";
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> selected: false;
+    in property <bool> chevron: true;
+    callback clicked();
+    height: root.subtitle != "" ? 64px : 52px;
+    background: root.selected ? Theme.selected : (ta.has-hover ? Theme.hover : transparent);
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 16px;
+        spacing: 20px;
+        if root.icon != "": Icon { kind: root.icon; width: 22px; height: 22px; y: (parent.height - self.height) / 2; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.title; color: Theme.text; font-size: 15px; overflow: elide; }
+            if root.subtitle != "": Text { text: root.subtitle; color: Theme.text2; font-size: 12px; overflow: elide; }
+        }
+        if root.chevron: Icon { kind: "chevron"; width: 20px; height: 20px; y: (parent.height - self.height) / 2; }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Switch drawn for settings that exist but cannot be changed yet.
+export component Toggle inherits Rectangle {
+    in property <bool> on: false;
+    in property <bool> enabled: true;
+    callback toggled();
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.on ? Theme.accent : Theme.selected;
+    opacity: root.enabled ? 1.0 : 0.45;
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        y: 3px;
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        background: #ffffff;
+    }
+    TouchArea { clicked => { if root.enabled { root.toggled(); } } }
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.divider;
+}
+
+// WhatNode mark: rounded square with a chat bubble.
+export component Logo inherits Rectangle {
+    in property <length> size: 64px;
+    width: size;
+    height: size;
+    border-radius: size * 0.26;
+    background: Theme.accent;
+    Icon {
+        kind: "chat";
+        tint: #ffffff;
+        width: root.size * 0.56;
+        height: root.size * 0.56;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}

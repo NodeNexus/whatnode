@@ -1,0 +1,356 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icon } from "icons.slint";
+import { ChatItem, SearchItem } from "types.slint";
+import { Avatar, IconButton, TextField, Chip, MenuItem, PopupPanel, EmptyState, ScreenHeader, Divider } from "components.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> kind;
+    in property <bool> active;
+    in property <int> badge: 0;
+    callback clicked();
+    height: 48px;
+    Rectangle {
+        x: 8px;
+        width: parent.width - 16px;
+        height: 40px;
+        y: 4px;
+        border-radius: 20px;
+        background: root.active ? Theme.selected : (ta.has-hover ? Theme.hover : transparent);
+        Icon {
+            kind: root.kind;
+            tint: root.active ? Theme.text : Theme.text2;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+        }
+        if root.badge > 0: Rectangle {
+            x: parent.width - 20px;
+            y: 0;
+            height: 16px;
+            width: max(16px, bt.preferred-width + 8px);
+            border-radius: 8px;
+            background: Theme.accent;
+            bt := Text { text: root.badge > 99 ? "99+" : root.badge; color: Theme.text-on-accent; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+
+// Far-left navigation rail.
+export component NavRail inherits Rectangle {
+    in property <string> nav;
+    in property <int> unread: 0;
+    in property <string> initial: "W";
+    callback go(string);
+
+    width: Theme.rail-w;
+    background: Theme.rail-bg;
+
+    VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 2px;
+        NavItem { kind: "chat"; active: root.nav == "chats"; badge: root.unread; clicked => { root.go("chats"); } }
+        NavItem { kind: "status"; active: root.nav == "status"; clicked => { root.go("status"); } }
+        NavItem { kind: "channel"; active: root.nav == "channels"; clicked => { root.go("channels"); } }
+        NavItem { kind: "people"; active: root.nav == "communities"; clicked => { root.go("communities"); } }
+        Rectangle { vertical-stretch: 1; }
+        NavItem { kind: "gear"; active: root.nav == "settings"; clicked => { root.go("settings"); } }
+        Rectangle {
+            height: 52px;
+            Avatar {
+                size: 34px;
+                initial: root.initial;
+                x: (parent.width - self.width) / 2;
+                y: 9px;
+            }
+            TouchArea { clicked => { root.go("profile"); } }
+        }
+    }
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.divider; }
+}
+
+// Chat list with search, filters, archived entry and a context menu.
+export component ChatListPanel inherits Rectangle {
+    in property <[ChatItem]> chats;
+    in property <[SearchItem]> results;
+    in property <string> selected-jid;
+    in property <bool> offline;
+    in-out property <string> search-text;
+    in-out property <string> filter: "all";
+    callback select(string);
+    callback info(string);
+    callback search(string);
+    callback new-chat();
+    callback new-group();
+    callback archived();
+    callback starred();
+    callback soon(string);
+    callback chat-action(string, string);
+    callback ask-mute(string);
+    in property <int> archived-count: 0;
+
+    in-out property <string> menu: "";       // "", "main", "row"
+    property <ChatItem> ctx-chat;
+    property <string> ctx-jid: root.ctx-chat.jid;
+    property <length> ctx-y;
+
+    pure function show(c: ChatItem, f: string) -> bool {
+        return f == "all" || (f == "unread" && (c.unread > 0 || c.marked-unread)) || (f == "groups" && c.is-group) || (f == "favorites" && c.favorite);
+    }
+
+    background: Theme.panel-bg;
+
+    VerticalLayout {
+        Rectangle {
+            height: Theme.header-h;
+            Text { x: 20px; text: "Chats"; color: Theme.text; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+            if root.offline: Text {
+                x: parent.width - 150px - 100px;
+                width: 150px;
+                text: "Reconnecting…";
+                color: Theme.warn;
+                font-size: 12px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            IconButton { x: parent.width - 96px; y: 12px; kind: "add"; clicked => { root.new-chat(); } }
+            IconButton { x: parent.width - 52px; y: 12px; kind: "more"; active: root.menu == "main"; clicked => { root.menu = "main"; } }
+        }
+        Rectangle {
+            height: 48px;
+            TextField {
+                x: 12px;
+                width: parent.width - 24px;
+                y: 4px;
+                icon: "search";
+                placeholder: "Search or start a new chat";
+                text <=> root.search-text;
+                edited(t) => { root.search(t); }
+            }
+        }
+        Rectangle {
+            height: 42px;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 3px;
+                spacing: 8px;
+                alignment: start;
+                Chip { label: "All"; active: root.filter == "all"; clicked => { root.filter = "all"; } }
+                Chip { label: "Unread"; active: root.filter == "unread"; clicked => { root.filter = "unread"; } }
+                Chip { label: "Favorites"; active: root.filter == "favorites"; clicked => { root.filter = "favorites"; } }
+                Chip { label: "Groups"; active: root.filter == "groups"; clicked => { root.filter = "groups"; } }
+            }
+        }
+        Divider { }
+
+        if root.search-text != "": ListView {
+            for r in root.results: Rectangle {
+                height: 68px;
+                background: sta.has-hover ? Theme.hover : transparent;
+                VerticalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 12px;
+                    spacing: 4px;
+                    Text { text: r.name; color: Theme.text; font-size: 15px; overflow: elide; }
+                    Text { text: r.snippet; color: Theme.text2; font-size: 13px; overflow: elide; }
+                }
+                sta := TouchArea { clicked => { root.select(r.jid); root.search-text = ""; } }
+            }
+        }
+
+        if root.search-text != "" && root.results.length == 0: Rectangle {
+            vertical-stretch: 1;
+            Text {
+                y: 28px;
+                width: parent.width;
+                text: "No messages found";
+                color: Theme.text2;
+                font-size: 13px;
+                horizontal-alignment: center;
+            }
+        }
+
+        if root.search-text == "" && root.filter == "all": Rectangle {
+            height: 52px;
+            background: arch.has-hover ? Theme.hover : transparent;
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 24px;
+                Icon { kind: "archive"; width: 22px; height: 22px; tint: Theme.accent-text; y: (parent.height - self.height) / 2; }
+                Text { text: "Archived"; color: Theme.text; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; }
+                if root.archived-count > 0: Text { text: root.archived-count; color: Theme.text2; font-size: 13px; vertical-alignment: center; }
+            }
+            arch := TouchArea { clicked => { root.archived(); } }
+        }
+        if root.search-text == "": ListView {
+            for c in root.chats: Rectangle {
+                height: root.show(c, root.filter) ? Theme.row-h : 0px;
+                visible: root.show(c, root.filter);
+                background: ta.has-hover || c.jid == root.selected-jid ? (c.jid == root.selected-jid ? Theme.selected : Theme.hover) : transparent;
+                Avatar { x: 14px; y: 12px; src: c.avatar; has: c.has-avatar; initial: c.initial; group: c.is-group; }
+                Text {
+                    x: 78px;
+                    y: 14px;
+                    width: parent.width - 78px - 76px;
+                    text: c.name;
+                    color: Theme.text;
+                    font-size: 16px;
+                    overflow: elide;
+                }
+                Text {
+                    x: parent.width - 16px - 64px;
+                    y: 16px;
+                    width: 64px;
+                    text: c.time;
+                    horizontal-alignment: right;
+                    color: c.unread > 0 ? Theme.accent-text : Theme.text2;
+                    font-size: 11px;
+                }
+                Text {
+                    x: 78px;
+                    y: 40px;
+                    width: parent.width - 78px - 70px;
+                    text: c.last;
+                    color: Theme.text2;
+                    font-size: 13px;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    x: parent.width - self.preferred-width - 16px;
+                    y: 40px;
+                    height: 22px;
+                    spacing: 6px;
+                    if c.favorite: Icon { kind: "star"; width: 16px; height: 16px; y: 3px; }
+                    if c.muted: Icon { kind: "mute"; width: 16px; height: 16px; y: 3px; }
+                    if c.pinned: Icon { kind: "pin"; width: 16px; height: 16px; y: 3px; }
+                    if c.unread == 0 && c.marked-unread: Rectangle { width: 12px; height: 12px; y: 5px; border-radius: 6px; background: Theme.accent; }
+                    if c.unread > 0: Rectangle {
+                        height: 20px;
+                        width: max(20px, ut.preferred-width + 10px);
+                        border-radius: 10px;
+                        background: c.muted ? Theme.text2 : Theme.accent;
+                        ut := Text { text: c.unread; color: Theme.text-on-accent; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; x: 78px; height: 1px; background: Theme.divider; }
+                ta := TouchArea {
+                    clicked => { root.select(c.jid); }
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                            root.ctx-chat = c;
+                            root.ctx-y = min(max(self.absolute-position.y - root.absolute-position.y + 40px, 80px), root.height - 220px);
+                            root.menu = "row";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Dismiss layer + menus
+    if root.menu != "": TouchArea { clicked => { root.menu = ""; } }
+    if root.menu == "main": PopupPanel {
+        x: parent.width - 230px - 12px;
+        y: 60px;
+        width: 230px;
+        height: 4 * 40px + 12px;
+        VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            MenuItem { label: "New group"; icon: "people"; clicked => { root.menu = ""; root.new-group(); } }
+            MenuItem { label: "Starred messages"; icon: "star"; clicked => { root.menu = ""; root.starred(); } }
+            MenuItem { label: "Archived chats"; icon: "archive"; clicked => { root.menu = ""; root.archived(); } }
+            MenuItem { label: "Select chats"; icon: "check"; enabled: false; hint: "soon"; }
+        }
+    }
+    if root.menu == "row": PopupPanel {
+        x: 70px;
+        y: root.ctx-y;
+        width: 230px;
+        height: 8 * 40px + 12px;
+        VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            MenuItem { label: "Open chat"; icon: "chat"; clicked => { root.menu = ""; root.select(root.ctx-jid); } }
+            MenuItem { label: "Contact info"; icon: "info"; clicked => { root.menu = ""; root.select(root.ctx-jid); root.info(root.ctx-jid); } }
+            MenuItem { label: root.ctx-chat.pinned ? "Unpin chat" : "Pin chat"; icon: "pin"; clicked => { root.menu = ""; root.chat-action(root.ctx-jid, root.ctx-chat.pinned ? "unpin" : "pin"); } }
+            MenuItem {
+                label: root.ctx-chat.muted ? "Unmute notifications" : "Mute notifications";
+                icon: "mute";
+                clicked => { root.menu = ""; if root.ctx-chat.muted { root.chat-action(root.ctx-jid, "unmute"); } else { root.ask-mute(root.ctx-jid); } }
+            }
+            MenuItem { label: root.ctx-chat.archived ? "Unarchive chat" : "Archive chat"; icon: "archive"; clicked => { root.menu = ""; root.chat-action(root.ctx-jid, root.ctx-chat.archived ? "unarchive" : "archive"); } }
+            MenuItem { label: root.ctx-chat.favorite ? "Remove from favorites" : "Add to favorites"; icon: "star"; clicked => { root.menu = ""; root.chat-action(root.ctx-jid, root.ctx-chat.favorite ? "unfav" : "fav"); } }
+            MenuItem {
+                label: (root.ctx-chat.unread > 0 || root.ctx-chat.marked-unread) ? "Mark as read" : "Mark as unread";
+                icon: "check";
+                clicked => { root.menu = ""; root.chat-action(root.ctx-jid, (root.ctx-chat.unread > 0 || root.ctx-chat.marked-unread) ? "read" : "unread"); }
+            }
+        }
+    }
+}
+
+// Archived chats screen (replaces the list while open).
+export component ArchivedPanel inherits Rectangle {
+    in property <[ChatItem]> chats;
+    in property <string> selected-jid;
+    callback back();
+    callback select(string);
+    background: Theme.panel-bg;
+    VerticalLayout {
+        ScreenHeader { title: "Archived"; lead-clicked => { root.back(); } }
+        if root.chats.length == 0: EmptyState {
+            icon: "archive";
+            title: "No archived chats";
+            body: "Archive a chat from its right-click menu and it will be kept here.";
+        }
+        if root.chats.length > 0: ListView {
+            for c in root.chats: Rectangle {
+                height: Theme.row-h;
+                background: ta.has-hover || c.jid == root.selected-jid ? (c.jid == root.selected-jid ? Theme.selected : Theme.hover) : transparent;
+                Avatar { x: 14px; y: 12px; src: c.avatar; has: c.has-avatar; initial: c.initial; group: c.is-group; }
+                Text { x: 78px; y: 14px; width: parent.width - 78px - 76px; text: c.name; color: Theme.text; font-size: 16px; overflow: elide; }
+                Text { x: parent.width - 16px - 64px; y: 16px; width: 64px; text: c.time; horizontal-alignment: right; color: Theme.text2; font-size: 11px; }
+                Text { x: 78px; y: 40px; width: parent.width - 78px - 70px; text: c.last; color: Theme.text2; font-size: 13px; overflow: elide; }
+                Rectangle { y: parent.height - 1px; x: 78px; height: 1px; background: Theme.divider; }
+                ta := TouchArea { clicked => { root.select(c.jid); } }
+            }
+        }
+    }
+}
+
+// Starred messages across all chats.
+export component StarredPanel inherits Rectangle {
+    in property <[SearchItem]> items;
+    callback back();
+    callback open(string);
+    background: Theme.panel-bg;
+    VerticalLayout {
+        ScreenHeader { title: "Starred messages"; lead-clicked => { root.back(); } }
+        if root.items.length == 0: EmptyState {
+            icon: "star";
+            title: "No starred messages";
+            body: "Right-click a message and choose Star to keep it here.";
+        }
+        if root.items.length > 0: ListView {
+            for r in root.items: Rectangle {
+                height: 68px;
+                background: sta.has-hover ? Theme.hover : transparent;
+                VerticalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 12px;
+                    spacing: 4px;
+                    Text { text: r.name; color: Theme.text; font-size: 15px; overflow: elide; }
+                    Text { text: r.snippet; color: Theme.text2; font-size: 13px; overflow: elide; }
+                }
+                sta := TouchArea { clicked => { root.open(r.jid); } }
+            }
+        }
+    }
+}

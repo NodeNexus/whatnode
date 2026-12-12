@@ -1,0 +1,28 @@
+import { Theme } from "theme.slint";
+import { EmptyState, ScreenHeader, Divider, Chip } from "components.slint";
+
+// Left column for Status / Channels / Communities.
+export component SectionPanel inherits Rectangle {
+    in property <string> title;
+    in property <string> icon;
+    in property <string> heading;
+    in property <string> body;
+    background: Theme.panel-bg;
+    VerticalLayout {
+        Rectangle {
+            height: Theme.header-h;
+            Text { x: 20px; text: root.title; color: Theme.text; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+        }
+        Divider { }
+        EmptyState { icon: root.icon; title: root.heading; body: root.body; }
+    }
+}
+
+// Right column for the same sections.
+export component SectionDetail inherits Rectangle {
+    in property <string> icon;
+    in property <string> heading;
+    in property <string> body;
+    background: Theme.bar-bg;
+    EmptyState { icon: root.icon; title: root.heading; body: root.body; }
+}
