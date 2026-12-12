@@ -1,0 +1,29 @@
+[package]
+name = "whatsrust"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+log = "0.4.35"
+qrcode = "0.15.0"
+rusqlite = { version = "0.43", features = ["bundled"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "image-default-formats"] }
+tokio = { version = "1.54.2", features = ["full"] }
+ureq = "3.6.0"
+whatsapp-rust = "0.8.0"
+whatsapp-rust-sqlite-storage = "0.8.0"
+whatsapp-rust-tokio-transport = "0.8.0"
+whatsapp-rust-ureq-http-client = "0.8.0"
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
