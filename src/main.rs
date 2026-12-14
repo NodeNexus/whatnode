@@ -394,8 +394,50 @@ fn select_chat(jid: &str) {
                 c.loaded = true;
             }
             if c.unread != 0 {
+                let ids = unread_receipt_targets(&c.msgs, c.unread as usize);
+                send_read_receipts(jid, ids);
                 c.unread = 0;
                 let _ = store::set_unread(jid, 0);
+            }
+        }
+    });
+}
+
+/// The newest `unread` incoming messages that have a WhatsApp id, as (author, id) pairs.
+fn unread_receipt_targets(msgs: &[Msg], unread: usize) -> Vec<(Option<String>, String)> {
+    msgs.iter()
+        .rev()
+        .filter(|m| !m.mine && !m.deleted)
+        .take(unread)
+        .filter_map(|m| m.id.clone().map(|id| (m.sender_jid.clone(), id)))
+        .collect()
+}
+
+/// Tell the senders their messages were read (blue ticks). Background, best effort: a failure is only
+/// logged, local state never depends on it. The library itself skips this if the account disabled
+/// read receipts.
+fn send_read_receipts(chat_jid: &str, targets: Vec<(Option<String>, String)>) {
+    if targets.is_empty() {
+        return;
+    }
+    let (Some(client), Some(rt)) = (current_client(), RT.get()) else { return };
+    let chat_jid = chat_jid.to_string();
+    rt.spawn(async move {
+        let Ok(chat) = chat_jid.parse::<Jid>() else { return };
+        let is_group = chat_jid.ends_with("@g.us");
+        let mut by_sender: Vec<(Option<Jid>, Vec<String>)> = Vec::new();
+        for (author, id) in targets {
+            let sender = if is_group { author.and_then(|a| a.parse::<Jid>().ok()) } else { None };
+            match by_sender.iter_mut().find(|(s, _)| *s == sender) {
+                Some((_, ids)) => ids.push(id),
+                None => by_sender.push((sender, vec![id])),
+            }
+        }
+        for (sender, ids) in by_sender {
+            let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            match client.mark_as_read(&chat, sender.as_ref(), &refs).await {
+                Ok(()) => log_line(&format!("Read receipt: ok ({} msg)", refs.len())),
+                Err(e) => log_line(&format!("Read receipt failed: {e}")),
             }
         }
     });
@@ -1492,6 +1534,15 @@ mod tests {
     }
 
     /// Duplicate delivery (same id) must neither show twice nor count as unread twice.
+    #[test]
+    fn read_receipt_targets_are_newest_incoming_with_ids() {
+        let m = |mine: bool, id: Option<&str>| Msg { mine, id: id.map(String::from), ..Default::default() };
+        let msgs = vec![m(false, Some("a")), m(true, Some("b")), m(false, None), m(false, Some("c")), m(false, Some("d"))];
+        let t = unread_receipt_targets(&msgs, 3);
+        // newest three incoming are d, c and the id-less one; the id-less one is skipped
+        assert_eq!(t.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), vec!["d", "c"]);
+    }
+
     #[test]
     fn duplicate_live_message_is_ignored() {
         open_test_db();
