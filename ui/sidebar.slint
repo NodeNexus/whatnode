@@ -243,7 +243,7 @@ export component ChatListPanel inherits Rectangle {
                     pointer-event(e) => {
                         if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
                             root.ctx-chat = c;
-                            root.ctx-y = min(max(self.absolute-position.y - root.absolute-position.y + 40px, 80px), root.height - 220px);
+                            root.ctx-y = min(max(self.absolute-position.y - root.absolute-position.y + 40px, 80px), root.height - 8 * 40px - 24px);
                             root.menu = "row";
                         }
                     }
@@ -301,6 +301,9 @@ export component ArchivedPanel inherits Rectangle {
     in property <string> selected-jid;
     callback back();
     callback select(string);
+    callback unarchive(string);
+    property <string> menu-jid: "";
+    property <length> menu-y: 0px;
     background: Theme.panel-bg;
     VerticalLayout {
         ScreenHeader { title: "Archived"; lead-clicked => { root.back(); } }
@@ -318,8 +321,28 @@ export component ArchivedPanel inherits Rectangle {
                 Text { x: parent.width - 16px - 64px; y: 16px; width: 64px; text: c.time; horizontal-alignment: right; color: Theme.text2; font-size: 11px; }
                 Text { x: 78px; y: 40px; width: parent.width - 78px - 70px; text: c.last; color: Theme.text2; font-size: 13px; overflow: elide; }
                 Rectangle { y: parent.height - 1px; x: 78px; height: 1px; background: Theme.divider; }
-                ta := TouchArea { clicked => { root.select(c.jid); } }
+                ta := TouchArea {
+                    clicked => { root.select(c.jid); }
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                            root.menu-jid = c.jid;
+                            root.menu-y = min(max(self.absolute-position.y - root.absolute-position.y + 40px, 60px), root.height - 64px);
+                        }
+                    }
+                }
             }
+        }
+    }
+    if root.menu-jid != "": TouchArea { clicked => { root.menu-jid = ""; } }
+    if root.menu-jid != "": PopupPanel {
+        x: 70px;
+        y: root.menu-y;
+        width: 230px;
+        height: 52px;
+        VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            MenuItem { label: "Unarchive chat"; icon: "archive"; clicked => { root.unarchive(root.menu-jid); root.menu-jid = ""; } }
         }
     }
 }

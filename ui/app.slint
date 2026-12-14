@@ -191,6 +191,7 @@ export component MainWindow inherits Window {
                 selected-jid: root.selected-jid;
                 back => { root.list-sub = ""; }
                 select(j) => { root.open-chat(j); }
+                unarchive(j) => { root.chat-action(j, "unarchive"); }
             }
             if root.nav == "chats" && root.list-sub == "starred": StarredPanel {
                 items: root.starred-items;

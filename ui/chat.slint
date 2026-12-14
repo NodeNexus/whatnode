@@ -268,9 +268,9 @@ export component ChatPane inherits Rectangle {
             }
         }
         if root.toast != "": Rectangle {
-            height: 32px;
+            height: toast-text.preferred-height + 16px;
             background: Theme.danger;
-            Text { text: root.toast; color: #ffffff; font-size: 12px; overflow: elide; horizontal-alignment: center; vertical-alignment: center; }
+            toast-text := Text { x: 12px; y: 8px; width: parent.width - 24px; text: root.toast; color: #ffffff; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; }
         }
         ListView {
             changed content-height => { self.content-y = min(0px, self.visible-height - self.content-height); }
