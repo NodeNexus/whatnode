@@ -59,7 +59,7 @@ pub struct SearchHit {
 
 static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 /// Open (creating if needed) the database and apply migrations.
 pub fn open(path: &Path) -> Result<()> {
@@ -176,7 +176,23 @@ fn migrate(conn: &Connection) -> Result<()> {
              COMMIT;",
         )?;
     }
-    debug_assert!(SCHEMA_VERSION == 5);
+    if version < 6 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE media (
+                 chat_jid TEXT NOT NULL,
+                 wa_id    TEXT NOT NULL,
+                 kind     TEXT NOT NULL,
+                 meta     BLOB NOT NULL,
+                 thumb    TEXT,
+                 path     TEXT,
+                 PRIMARY KEY (chat_jid, wa_id)
+             );
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )?;
+    }
+    debug_assert!(SCHEMA_VERSION == 6);
     Ok(())
 }
 
@@ -290,6 +306,8 @@ pub fn merge_alias_chats() -> Result<usize> {
                 c.execute("UPDATE OR IGNORE messages SET chat_jid = ?2 WHERE chat_jid = ?1", params![pn_jid, lid_jid])?;
                 c.execute("DELETE FROM messages WHERE chat_jid = ?1", params![pn_jid])?;
                 c.execute("UPDATE outbox SET chat_jid = ?2 WHERE chat_jid = ?1", params![pn_jid, lid_jid])?;
+                c.execute("UPDATE OR IGNORE media SET chat_jid = ?2 WHERE chat_jid = ?1", params![pn_jid, lid_jid])?;
+                c.execute("DELETE FROM media WHERE chat_jid = ?1", params![pn_jid])?;
                 // Flags set on either address survive (mute: forever (-1) beats a timestamp).
                 c.execute(
                     "UPDATE chats SET
@@ -522,6 +540,57 @@ pub fn get_message(jid: &str, wa_id: &str) -> Result<Option<StoredMsg>> {
         let sql = format!("SELECT {MSG_COLS} FROM messages WHERE chat_jid = ?1 AND wa_id = ?2");
         match c.query_row(&sql, params![jid, wa_id], row_to_msg) {
             Ok(m) => Ok(Some(m)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    })
+}
+
+/// What is known about the attachment of one message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaRow {
+    pub wa_id: String,
+    /// "photo", "video", "audio", "voice", "document" or "sticker".
+    pub kind: String,
+    /// Path of the small preview image on disk, if the message carried one.
+    pub thumb: Option<String>,
+    /// Path of the downloaded original, once the user has downloaded it.
+    pub path: Option<String>,
+}
+
+/// Remember how to download a message's attachment. `meta` is the encoded protocol sub-message
+/// (without its inline thumbnail). Idempotent: the first record of a message wins.
+pub fn put_media(jid: &str, wa_id: &str, kind: &str, meta: &[u8], thumb: Option<&str>) -> Result<()> {
+    with(|c| {
+        c.prepare_cached("INSERT OR IGNORE INTO media(chat_jid, wa_id, kind, meta, thumb) VALUES (?1, ?2, ?3, ?4, ?5)")?
+            .execute(params![jid, wa_id, kind, meta, thumb])?;
+        Ok(())
+    })
+}
+
+pub fn set_media_path(jid: &str, wa_id: &str, path: &str) -> Result<()> {
+    with(|c| {
+        c.execute("UPDATE media SET path = ?3 WHERE chat_jid = ?1 AND wa_id = ?2", params![jid, wa_id, path])?;
+        Ok(())
+    })
+}
+
+/// Attachments of one chat (without the download metadata).
+pub fn media_for_chat(jid: &str) -> Result<Vec<MediaRow>> {
+    with(|c| {
+        let mut st = c.prepare_cached("SELECT wa_id, kind, thumb, path FROM media WHERE chat_jid = ?1")?;
+        let rows = st.query_map(params![jid], |r| {
+            Ok(MediaRow { wa_id: r.get(0)?, kind: r.get(1)?, thumb: r.get(2)?, path: r.get(3)? })
+        })?;
+        rows.collect()
+    })
+}
+
+/// (kind, encoded sub-message) needed to download one attachment.
+pub fn media_meta(jid: &str, wa_id: &str) -> Result<Option<(String, Vec<u8>)>> {
+    with(|c| {
+        match c.query_row("SELECT kind, meta FROM media WHERE chat_jid = ?1 AND wa_id = ?2", params![jid, wa_id], |r| Ok((r.get(0)?, r.get(1)?))) {
+            Ok(v) => Ok(Some(v)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e),
         }
@@ -947,6 +1016,24 @@ mod tests {
         set_favorites(&[]).unwrap();
         let c = load_chats().unwrap().into_iter().find(|c| c.jid == j).unwrap();
         assert!(!c.pinned && !c.favorite && c.mute_until == 0 && c.archived);
+    }
+
+    #[test]
+    fn media_is_recorded_once_and_follows_alias_merge() {
+        fresh();
+        let (pn, lid) = ("5550002@s.whatsapp.net", "7770002@lid");
+        add_message(pn, "P", &idmsg(1, "", "[Photo]", "W1")).unwrap();
+        put_media(pn, "W1", "photo", &[1, 2, 3], Some("t.jpg")).unwrap();
+        put_media(pn, "W1", "document", &[9], None).unwrap();
+        set_media_path(pn, "W1", "C:/x/W1.jpg").unwrap();
+        let rows = media_for_chat(pn).unwrap();
+        assert_eq!(rows, vec![MediaRow { wa_id: "W1".into(), kind: "photo".into(), thumb: Some("t.jpg".into()), path: Some("C:/x/W1.jpg".into()) }]);
+        assert_eq!(media_meta(pn, "W1").unwrap(), Some(("photo".to_string(), vec![1, 2, 3])));
+        add_aliases(&[("5550002".into(), "7770002".into())]).unwrap();
+        merge_alias_chats().unwrap();
+        assert!(media_for_chat(pn).unwrap().is_empty());
+        assert_eq!(media_for_chat(lid).unwrap().len(), 1);
+        assert_eq!(media_meta(lid, "nope").unwrap(), None);
     }
 
     #[test]
