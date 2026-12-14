@@ -29,6 +29,205 @@ struct Msg {
     edited: bool,
     deleted: bool,
     forwarded: bool,
+    /// Attachment (photo, document, ...), if the message carries one.
+    media: Option<Arc<MediaRec>>,
+}
+
+/// What the app knows about one attachment.
+struct MediaRec {
+    /// "photo", "video", "audio", "voice", "document" or "sticker".
+    kind: String,
+    /// Encoded protocol sub-message needed to download it (empty once loaded back from the database).
+    meta: Vec<u8>,
+    thumb: Option<String>,
+    path: Option<String>,
+}
+
+/// Largest attachment downloaded automatically on click.
+const MAX_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
+
+fn safe_name(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+fn media_dir() -> std::path::PathBuf {
+    let d = data_dir().join("media");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+fn ext_for(mime: Option<&str>, file_name: Option<String>) -> String {
+    let from_name = file_name
+        .as_deref()
+        .and_then(|n| n.rsplit_once('.'))
+        .map(|(_, e)| e.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect::<String>().to_ascii_lowercase())
+        .filter(|e| !e.is_empty());
+    let from_mime = mime.and_then(|m| {
+        let m = m.split(';').next().unwrap_or("").trim();
+        Some(match m {
+            "image/jpeg" => "jpg",
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "video/mp4" => "mp4",
+            "audio/ogg" => "ogg",
+            "audio/mpeg" => "mp3",
+            "audio/mp4" | "audio/aac" => "m4a",
+            "application/pdf" => "pdf",
+            "text/plain" => "txt",
+            _ => return None,
+        })
+    });
+    from_name.or(from_mime.map(String::from)).unwrap_or_else(|| "bin".into())
+}
+
+/// Attachment details of a received message, plus the path of its saved preview image.
+/// The inline thumbnail is written to disk and left out of the stored metadata.
+fn media_record(m: &wa::Message, id: &str) -> Option<Arc<MediaRec>> {
+    let base = m.get_base_message();
+    let (kind, meta, thumb): (&str, Vec<u8>, Option<Vec<u8>>) = if let Some(i) = base.image_message.as_option() {
+        let mut c = i.clone();
+        let t = c.jpeg_thumbnail.take();
+        ("photo", c.encode_to_vec(), t)
+    } else if let Some(v) = base.video_message.as_option() {
+        let mut c = v.clone();
+        let t = c.jpeg_thumbnail.take();
+        ("video", c.encode_to_vec(), t)
+    } else if let Some(a) = base.audio_message.as_option() {
+        (if a.ptt == Some(true) { "voice" } else { "audio" }, a.clone().encode_to_vec(), None)
+    } else if let Some(d) = base.document_message.as_option() {
+        let mut c = d.clone();
+        let t = c.jpeg_thumbnail.take();
+        ("document", c.encode_to_vec(), t)
+    } else if let Some(st) = base.sticker_message.as_option() {
+        let mut c = st.clone();
+        c.png_thumbnail = None;
+        ("sticker", c.encode_to_vec(), None)
+    } else {
+        return None;
+    };
+    let thumb_path = thumb.filter(|t| !t.is_empty()).and_then(|t| {
+        let dir = media_dir().join("thumbs");
+        std::fs::create_dir_all(&dir).ok()?;
+        let p = dir.join(format!("{}.jpg", safe_name(id)));
+        std::fs::write(&p, &t[..]).ok()?;
+        Some(p.to_string_lossy().into_owned())
+    });
+    Some(Arc::new(MediaRec { kind: kind.into(), meta, thumb: thumb_path, path: None }))
+}
+
+/// Fill in attachment info (kind, preview, downloaded file) for messages loaded from the database.
+fn attach_media(jid: &str, msgs: &mut [Msg]) {
+    let rows = store::media_for_chat(jid).unwrap_or_default();
+    if rows.is_empty() {
+        return;
+    }
+    for m in msgs.iter_mut() {
+        let Some(id) = &m.id else { continue };
+        if let Some(r) = rows.iter().find(|r| &r.wa_id == id) {
+            m.media = Some(Arc::new(MediaRec { kind: r.kind.clone(), meta: Vec::new(), thumb: r.thumb.clone(), path: r.path.clone() }));
+        }
+    }
+}
+
+/// Download one attachment and return (bytes, file extension).
+async fn fetch_media(client: &Client, kind: &str, meta: &[u8]) -> Result<(Vec<u8>, String), String> {
+    use whatsapp_rust::download::DownloadLimits;
+    let limits = DownloadLimits::new(MAX_MEDIA_BYTES + 64 * 1024, MAX_MEDIA_BYTES);
+    macro_rules! go {
+        ($ty:ty, $name:expr) => {{
+            let m = <$ty>::decode_from_slice(meta).map_err(|e| format!("stored attachment is unreadable: {e}"))?;
+            if m.file_length.unwrap_or(0) > MAX_MEDIA_BYTES {
+                return Err(format!("file is larger than {} MB", MAX_MEDIA_BYTES / 1024 / 1024));
+            }
+            let ext = ext_for(m.mimetype.as_deref(), $name(&m));
+            let data = client.download(&m, limits).await.map_err(|e| e.to_string())?;
+            Ok((data, ext))
+        }};
+    }
+    match kind {
+        "photo" => go!(wa::message::ImageMessage, |_| None),
+        "video" => go!(wa::message::VideoMessage, |_| None),
+        "audio" | "voice" => go!(wa::message::AudioMessage, |_| None),
+        "document" => go!(wa::message::DocumentMessage, |m: &wa::message::DocumentMessage| m.file_name.clone()),
+        "sticker" => go!(wa::message::StickerMessage, |_| None),
+        other => Err(format!("unknown attachment type {other}")),
+    }
+}
+
+const OPENABLE: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "mp4", "mp3", "ogg", "opus", "m4a", "pdf", "txt"];
+
+/// Open a downloaded file: media and documents of a known harmless type in the default app,
+/// anything else only revealed in Explorer (never executed).
+fn open_or_reveal(path: &str) {
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let mut cmd = std::process::Command::new("explorer");
+    if OPENABLE.contains(&ext.as_str()) {
+        cmd.arg(path);
+    } else {
+        cmd.arg(format!("/select,{path}"));
+    }
+    let _ = cmd.spawn();
+}
+
+thread_local! {
+    static DOWNLOADING: RefCell<std::collections::HashSet<(String, String)>> = RefCell::new(Default::default());
+}
+
+/// Handle a click on an attachment: open it if downloaded, otherwise download it first.
+fn media_click(w: &slint::Weak<MainWindow>, jid: &str, id: &str) {
+    let existing = store::media_for_chat(jid).ok().and_then(|rows| rows.into_iter().find(|r| r.wa_id == id));
+    let Some(row) = existing else { return show_toast(w, "Download failed: attachment details are not stored".into()) };
+    if let Some(p) = row.path.as_deref().filter(|p| std::path::Path::new(p).exists()) {
+        return open_or_reveal(p);
+    }
+    let key = (jid.to_string(), id.to_string());
+    if DOWNLOADING.with(|d| d.borrow().contains(&key)) {
+        return;
+    }
+    let Some(client) = current_client() else { return show_toast(w, "Download failed: not connected".into()) };
+    let (kind, meta) = match store::media_meta(jid, id) {
+        Ok(Some(v)) => v,
+        _ => return show_toast(w, "Download failed: attachment details are not stored".into()),
+    };
+    DOWNLOADING.with(|d| d.borrow_mut().insert(key.clone()));
+    if let Some(ui) = w.upgrade() {
+        refresh(&ui);
+    }
+    let (jid2, id2) = (jid.to_string(), id.to_string());
+    let (jid3, id3) = (jid.to_string(), id.to_string());
+    let w2 = w.clone();
+    let Some(rt) = RT.get() else { return };
+    rt.spawn(async move {
+        let result = async {
+            let (data, ext) = fetch_media(&client, &kind, &meta).await?;
+            let path = media_dir().join(format!("{}_{}.{}", safe_name(&jid2), safe_name(&id2), ext));
+            std::fs::write(&path, &data).map_err(|e| format!("could not save the file: {e}"))?;
+            Ok::<String, String>(path.to_string_lossy().into_owned())
+        }
+        .await;
+        let w3 = w2.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            DOWNLOADING.with(|d| d.borrow_mut().remove(&(jid3.clone(), id3.clone())));
+            match result {
+                Ok(path) => {
+                    log_line(&format!("Download media: ok ({})", path));
+                    if let Err(e) = store::set_media_path(&jid3, &id3, &path) {
+                        log_line(&format!("db: set_media_path failed: {e}"));
+                    }
+                    reload_all();
+                    open_or_reveal(&path);
+                }
+                Err(e) => {
+                    log_line(&format!("Download media: FAILED: {e}"));
+                    show_toast(&w3, format!("Download failed: {e}"));
+                }
+            }
+            if let Some(ui) = w3.upgrade() {
+                refresh(&ui);
+            }
+        });
+    });
 }
 
 /// Handle to the network runtime, so UI callbacks can start backend operations.
@@ -159,12 +358,18 @@ fn from_stored(m: store::StoredMsg) -> Msg {
         edited: m.edited,
         deleted: m.deleted,
         forwarded: m.forwarded,
+        media: None,
     }
 }
 
 /// Store a message. Returns false only when it was already stored (a duplicate);
 /// a database error counts as "new" so the message is still shown.
 fn persist(jid: &str, name: &str, m: &Msg) -> bool {
+    if let (Some(rec), Some(id)) = (&m.media, &m.id) {
+        if let Err(e) = store::put_media(jid, id, &rec.kind, &rec.meta, rec.thumb.as_deref()) {
+            log_line(&format!("db: put_media failed: {e}"));
+        }
+    }
     match store::add_message(jid, name, &to_stored(m)) {
         Ok(inserted) => inserted,
         Err(e) => {
@@ -288,7 +493,11 @@ fn reload_all() {
                 let is_sel = selected.as_deref() == Some(c.jid.as_str());
                 let name = if c.name.is_empty() { short_id(&c.jid) } else { c.name };
                 let msgs: Vec<Msg> = if is_sel {
-                    store::recent_messages(&c.jid, PAGE_SIZE).unwrap_or_default().into_iter().map(from_stored).collect()
+                    {
+                        let mut v: Vec<Msg> = store::recent_messages(&c.jid, PAGE_SIZE).unwrap_or_default().into_iter().map(from_stored).collect();
+                        attach_media(&c.jid, &mut v);
+                        v
+                    }
                 } else if c.last_text.is_empty() {
                     vec![]
                 } else {
@@ -324,6 +533,14 @@ fn merge_history(convs: Vec<(String, String, Vec<Msg>)>) {
     match store::add_batch(&batch) {
         Ok(n) => log_line(&format!("history sync: {n} new messages stored")),
         Err(e) => log_line(&format!("db: add_batch failed: {e}")),
+    }
+    for (j, _, ms) in &convs {
+        let jid = canon_jid(j);
+        for m in ms {
+            if let (Some(rec), Some(id)) = (&m.media, &m.id) {
+                let _ = store::put_media(&jid, id, &rec.kind, &rec.meta, rec.thumb.as_deref());
+            }
+        }
     }
     reload_all();
 }
@@ -391,6 +608,7 @@ fn select_chat(jid: &str) {
         if let Some(c) = s.chats.iter_mut().find(|c| c.jid == jid) {
             if !c.loaded {
                 c.msgs = store::recent_messages(jid, PAGE_SIZE).unwrap_or_default().into_iter().map(from_stored).collect();
+                attach_media(jid, &mut c.msgs);
                 c.loaded = true;
             }
             if c.unread != 0 {
@@ -1385,6 +1603,15 @@ fn refresh(ui: &MainWindow) {
                         reply: m.reply_text.clone().unwrap_or_default().into(),
                         reaction: reaction_summary(&reacts, m.id.as_deref()).into(),
                         attachment: "".into(),
+                        media_kind: m.media.as_ref().map(|r| r.kind.clone()).unwrap_or_default().into(),
+                        media_state: match &m.media {
+                            None => 0,
+                            Some(r) if r.path.as_deref().is_some_and(|p| std::path::Path::new(p).exists()) => 2,
+                            Some(_) if m.id.as_ref().is_some_and(|id| DOWNLOADING.with(|d| d.borrow().contains(&(sel.clone(), id.clone())))) => 3,
+                            Some(_) => 1,
+                        },
+                        thumb: m.media.as_ref().and_then(|r| r.thumb.as_deref()).and_then(|p| Image::load_from_path(std::path::Path::new(p)).ok()).unwrap_or_default(),
+                        has_thumb: m.media.as_ref().and_then(|r| r.thumb.as_ref()).is_some(),
                         id: m.id.clone().unwrap_or_default().into(),
                         starred: m.starred,
                         edited: m.edited,
@@ -1534,6 +1761,41 @@ mod tests {
     }
 
     /// Duplicate delivery (same id) must neither show twice nor count as unread twice.
+    #[test]
+    fn media_record_keeps_metadata_and_saves_thumbnail_separately() {
+        let mut img = wa::Message::default();
+        let mut im = wa::message::ImageMessage::default();
+        im.mimetype = Some("image/jpeg".into());
+        im.file_length = Some(1234);
+        im.jpeg_thumbnail = Some(vec![0xff, 0xd8, 0xff, 0xd9].into());
+        img.image_message = Some(im).into();
+        let rec = media_record(&img, "TESTMEDIA1").expect("image has an attachment");
+        assert_eq!(rec.kind, "photo");
+        let thumb = rec.thumb.clone().expect("thumbnail saved");
+        assert_eq!(std::fs::read(&thumb).unwrap(), vec![0xff, 0xd8, 0xff, 0xd9]);
+        let back = wa::message::ImageMessage::decode_from_slice(&rec.meta).unwrap();
+        assert_eq!(back.file_length, Some(1234));
+        assert!(back.jpeg_thumbnail.as_ref().map_or(true, |t| t.is_empty()), "thumbnail must not be duplicated in the metadata");
+        let _ = std::fs::remove_file(thumb);
+
+        let mut voice = wa::Message::default();
+        let mut a = wa::message::AudioMessage::default();
+        a.ptt = Some(true);
+        voice.audio_message = Some(a).into();
+        assert_eq!(media_record(&voice, "V1").unwrap().kind, "voice");
+        assert!(media_record(&wa::Message::text("hi"), "T1").is_none());
+    }
+
+    #[test]
+    fn file_extensions_are_derived_safely() {
+        assert_eq!(ext_for(Some("image/jpeg"), None), "jpg");
+        assert_eq!(ext_for(Some("application/pdf; x=y"), None), "pdf");
+        assert_eq!(ext_for(None, Some("report.final.DOCX".into())), "docx");
+        assert_eq!(ext_for(None, Some("evil.e/../xe".into())), "xe", "path characters are stripped");
+        assert_eq!(ext_for(Some("application/zip"), Some("noext".into())), "bin");
+        assert_eq!(safe_name("a/b\\c@lid"), "a_b_c_lid");
+    }
+
     #[test]
     fn read_receipt_targets_are_newest_incoming_with_ids() {
         let m = |mine: bool, id: Option<&str>| Msg { mine, id: id.map(String::from), ..Default::default() };
@@ -1822,6 +2084,14 @@ fn main() {
     }
     {
         let w = weak.clone();
+        ui.on_media_click(move |id| {
+            let Some(ui) = w.upgrade() else { return };
+            let jid = ui.get_selected_jid().to_string();
+            media_click(&w, &jid, &id);
+        });
+    }
+    {
+        let w = weak.clone();
         ui.on_chat_action(move |jid, action| start_chat_action(&w, &jid, &action));
     }
     {
@@ -2079,7 +2349,10 @@ fn main() {
                                 let is_group = jid.ends_with("@g.us");
                                 let (reply_id, reply_text, forwarded) = wm.message.as_option().map(quote_info).unwrap_or_default();
                                 let key = wm.key.as_option();
+                                let msg_id = wm.key.as_option().and_then(|k| k.id.clone());
+                                let media = msg_id.as_deref().and_then(|id| wm.message.as_option().and_then(|m| media_record(m, id)));
                                 msgs.push(Msg {
+                                    media,
                                     text,
                                     mine,
                                     ts: wm.message_timestamp.unwrap_or(0) as i64,
@@ -2200,6 +2473,7 @@ fn main() {
                             reply_id,
                             reply_text,
                             forwarded,
+                            media: media_record(&ctx.message, &ctx.info.id),
                             ..Default::default()
                         };
                         let (chat2, w2) = (chat.clone(), w.clone());

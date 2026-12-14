@@ -9,6 +9,7 @@ component Bubble inherits Rectangle {
     in property <MsgItem> m;
     in property <bool> group;
     callback retry(string);
+    callback media-click(string);
     background: m.mine ? Theme.bubble-out : Theme.bubble-in;
     border-radius: 8px;
     min-width: m.reply != "" ? 220px : 76px;
@@ -33,6 +34,29 @@ component Bubble inherits Rectangle {
             height: 56px;
             Icon { x: 12px; y: 16px; kind: "doc"; width: 24px; height: 24px; tint: Theme.bubble-meta; }
             Text { x: 46px; width: parent.width - 52px; text: m.attachment; color: Theme.bubble-text; font-size: 13px; vertical-alignment: center; overflow: elide; }
+        }
+        if m.media-kind != "": Rectangle {
+            background: Theme.quote-bg;
+            border-radius: 6px;
+            height: m.has-thumb ? 150px : 56px;
+            width: 230px;
+            if m.has-thumb: Image { source: m.thumb; width: parent.width; height: parent.height; image-fit: contain; }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: ml.preferred-width + 20px;
+                height: 28px;
+                border-radius: 14px;
+                background: #000000a0;
+                ml := Text {
+                    text: m.media-state == 3 ? "Downloading…" : m.media-state == 2 ? "Open" : "Download";
+                    color: #ffffff;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { if m.id != "" { root.media-click(m.id); } } }
         }
         Text { text: m.text; color: m.deleted ? Theme.bubble-meta : Theme.bubble-text; font-italic: m.deleted; wrap: word-wrap; font-size: 14px; }
         HorizontalLayout {
@@ -194,6 +218,7 @@ export component ChatPane inherits Rectangle {
     callback delete-msg(string, bool);
     callback send(string);
     callback retry(string);
+    callback media-click(string);
     callback react(string, string);
     callback forward(string);
     callback star(string, bool);
@@ -289,6 +314,7 @@ export component ChatPane inherits Rectangle {
                     m: m;
                     group: root.is-group;
                     retry(t) => { root.retry(t); }
+                    media-click(i) => { root.media-click(i); }
                     width: min(self.preferred-width, parent.width * 0.68);
                     height: self.preferred-height;
                     x: m.mine ? parent.width - self.width - 20px : 20px;

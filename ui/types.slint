@@ -31,6 +31,12 @@ export struct MsgItem {
     reply: string,
     reaction: string,
     attachment: string,
+    // "", "photo", "video", "audio", "voice", "document", "sticker"
+    media-kind: string,
+    // 0 none, 1 not downloaded, 2 downloaded, 3 downloading
+    media-state: int,
+    thumb: image,
+    has-thumb: bool,
     // WhatsApp message id; empty for old messages stored before ids existed (they cannot be replied to, reacted to, ...).
     id: string,
     starred: bool,
