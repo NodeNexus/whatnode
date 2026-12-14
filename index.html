@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WhatNode by Vaishnav Balpande</title>
+<meta name="description" content="A small, fast WhatsApp client for Windows, written in Rust. Unofficial, open source, and without a browser inside.">
+<link rel="canonical" href="https://nodenexus.github.io/whatnode/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="WhatNode by Vaishnav Balpande">
+<meta property="og:description" content="A small, fast WhatsApp client for Windows, written in Rust. Unofficial, open source, and without a browser inside.">
+<meta property="og:url" content="https://nodenexus.github.io/whatnode/">
+<meta property="og:image" content="https://nodenexus.github.io/whatnode/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:wght@400..600&amp;family=Google+Sans+Code:wght@400&amp;display=swap">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header class="top wrap">
+<a class="me" href="https://projectsbyvaish.onrender.com"><img src="favicon.svg" alt="" width="34" height="34"><span>Vaishnav Balpande</span></a>
+<nav aria-label="Main"><a class="pill" href="../NodeNexus/">All projects</a><a class="pill dark" href="https://github.com/NodeNexus/whatnode">GitHub</a></nav>
+</header>
+<main id="main">
+<div class="hero wrap"><h1>WhatNode</h1><p class="lead">A small, fast WhatsApp client for Windows, written in Rust. Unofficial, open source, and without a browser inside.</p><p class="warning">WhatNode is not made by WhatsApp or Meta. Using an unofficial client is against their terms and can get your account restricted or banned.</p><div class="actions"><a class="pill dark" href="https://github.com/NodeNexus/whatnode">See the code</a><a class="pill" href="#build">Run it yourself</a></div></div>
+<section class="wrap" aria-label="Pictures"><div class="shots first"><figure><img src="shots/light.webp" alt="The window of WhatNode: a list of chats on the left, an open group conversation on the right" width="2400" height="1640"><figcaption>The real window, filled with invented chats.</figcaption></figure></div></section>
+<section class="part wrap">
+<div class="side"><h2>What it does</h2></div>
+<div><ul class="lines"><li>Uses about 15 MB of memory while it waits.</li><li>Sends, answers, edits, deletes, forwards and stars messages, and shows reactions.</li><li>Pins, archives, mutes and searches chats, and hides locked ones behind your own code.</li><li>Receives photos, videos, files, voice notes and stickers.</li><li>Keeps everything on your computer. The only connection is the one to WhatsApp.</li></ul></div>
+</section>
+<section class="wrap" style="padding-top:96px" aria-label="More pictures"><div class="shots"><figure><img src="shots/dark.webp" alt="The same window in dark colours" width="2400" height="1640" loading="lazy"><figcaption>The same window in dark colours.</figcaption></figure></div></section>
+<section class="part wrap" id="build">
+<div class="side"><h2>Run it</h2></div>
+<div><ol class="steps"><li><div>You need Windows 10 or 11 and <a href="https://rustup.rs">Rust</a>.</div></li><li><div><p>Get the code:</p>
+<pre tabindex="0"><code>git clone https://github.com/NodeNexus/whatnode.git
+cd whatnode
+cargo run --release</code></pre>
+</div></li><li><div>The first build takes several minutes. Then scan the code with WhatsApp under <strong>Linked devices</strong>.</div></li></ol></div>
+</section>
+<section class="part wrap">
+<div class="side"><h2>State</h2></div>
+<div><div class="text"><p>Version 0 and honest about it. Text chat works day to day. Sending files, read receipts and blocking still need testing with real people. Calls, status and channels are not there.</p></div></div>
+</section>
+<section class="part wrap">
+<div class="side"><h2>Good to know</h2></div>
+<div><ul class="lines"><li>Windows only for now.</li><li>Locked chats keep onlookers out. The database itself is not encrypted.</li></ul></div>
+</section>
+<section class="part wrap">
+<div class="side"><h2>Tested</h2></div>
+<div><div class="text"><p>Unit tests cover the parts that talk to real people, such as sending files, read receipts and leaving a group.</p></div><pre tabindex="0"><code>cargo test --bin whatsrust</code></pre></div>
+</section>
+</main>
+<footer class="end wrap">
+<a class="next" href="../BuckMe/"><span>Next project</span><b>BuckMe</b></a>
+<p class="base"><a href="https://projectsbyvaish.onrender.com">Portfolio</a><a href="../NodeNexus/">All projects</a><a href="https://github.com/NodeNexus">GitHub</a></p>
+</footer>
+<script>if (new URLSearchParams(location.search).has('shot')) document.documentElement.classList.add('shot');</script>
+
+</body>
+</html>
