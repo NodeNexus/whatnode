@@ -290,6 +290,18 @@ pub fn merge_alias_chats() -> Result<usize> {
                 c.execute("UPDATE OR IGNORE messages SET chat_jid = ?2 WHERE chat_jid = ?1", params![pn_jid, lid_jid])?;
                 c.execute("DELETE FROM messages WHERE chat_jid = ?1", params![pn_jid])?;
                 c.execute("UPDATE outbox SET chat_jid = ?2 WHERE chat_jid = ?1", params![pn_jid, lid_jid])?;
+                // Flags set on either address survive (mute: forever (-1) beats a timestamp).
+                c.execute(
+                    "UPDATE chats SET
+                        pinned = MAX(pinned, (SELECT pinned FROM chats WHERE jid = ?2)),
+                        archived = MAX(archived, (SELECT archived FROM chats WHERE jid = ?2)),
+                        favorite = MAX(favorite, (SELECT favorite FROM chats WHERE jid = ?2)),
+                        marked_unread = MAX(marked_unread, (SELECT marked_unread FROM chats WHERE jid = ?2)),
+                        mute_until = CASE WHEN mute_until = -1 OR (SELECT mute_until FROM chats WHERE jid = ?2) = -1 THEN -1
+                                          ELSE MAX(mute_until, (SELECT mute_until FROM chats WHERE jid = ?2)) END
+                     WHERE jid = ?1",
+                    params![lid_jid, pn_jid],
+                )?;
                 c.execute("DELETE FROM chats WHERE jid = ?1", params![pn_jid])?;
             }
             Ok(())
@@ -935,6 +947,24 @@ mod tests {
         set_favorites(&[]).unwrap();
         let c = load_chats().unwrap().into_iter().find(|c| c.jid == j).unwrap();
         assert!(!c.pinned && !c.favorite && c.mute_until == 0 && c.archived);
+    }
+
+    #[test]
+    fn alias_merge_keeps_flags_from_both_chats() {
+        fresh();
+        let (pn, lid) = ("5550001@s.whatsapp.net", "7770001@lid");
+        add_message(pn, "Person", &msg(1, false, "a")).unwrap();
+        add_message(lid, "Person", &msg(2, false, "b")).unwrap();
+        set_chat_flag(pn, ChatFlag::Pinned, true).unwrap();
+        set_chat_flag(lid, ChatFlag::Archived, true).unwrap();
+        set_mute(pn, -1).unwrap();
+        add_aliases(&[("5550001".into(), "7770001".into())]).unwrap();
+        assert_eq!(merge_alias_chats().unwrap(), 1);
+        let chats = load_chats().unwrap();
+        assert!(chats.iter().all(|c| c.jid != pn));
+        let c = chats.into_iter().find(|c| c.jid == lid).unwrap();
+        assert!(c.pinned && c.archived);
+        assert_eq!(c.mute_until, -1);
     }
 
     #[test]
