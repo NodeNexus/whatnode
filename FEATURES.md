@@ -35,6 +35,16 @@ Test Group) and reverted afterwards. Unit tests: `cargo test --bin whatsrust` â†
 * Reply, reaction, forward, edit, delete for me, delete for everyone, star/unstar: `â€¦: ok` for each (earlier session).
 * Release build: 12.9 MB private memory, 0.00 s CPU over 10 s idle.
 
+## Added after the first audit (unit-tested; not yet exercised on a live account)
+* **Media**: photos, videos, audio, voice notes, documents and stickers keep their download details (schema v6, `media` table).
+  The bubble shows the inline preview; clicking **Download** fetches the file (max 100 MB) to `%APPDATA%\WhatsRust\media`
+  and opens it. Only known-harmless types (images, mp4/mp3/ogg/m4a, pdf, txt) are opened; any other file is only revealed
+  in Explorer. Messages received before this version have no stored details and cannot be downloaded.
+* **Read receipts**: opening a chat sends read receipts for its unread incoming messages (skipped by the library if the
+  account disabled read receipts).
+* **Chat flags** (pin, archive, mute, favorite, unread) are merged when a phone-number chat folds into its LID chat.
+* **UI**: the chat-list menu stays on screen, long toasts wrap, archived rows have a right-click Unarchive menu.
+
 ## Limitations / honest gaps
 * **Favorites**: the account has one favorites list and every change replaces it entirely. WhatNode cannot read the
   phone's current list unless a `FavoritesUpdate` has arrived, so it **refuses** to change favorites until it has
