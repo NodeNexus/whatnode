@@ -1644,6 +1644,7 @@ fn take_reply(ui: &MainWindow, jid: &str) -> Result<Option<ReplyTo>, String> {
 
 /// True once the app has been connected (paired) in this run; a QR refresh loop stops after that.
 static EVER_CONNECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RESYNC_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LOGGED_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
 
@@ -2519,6 +2520,8 @@ fn main() {
                     (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
                 let bot = Bot::builder()
                     .with_backend(store)
+                // A snapshot resync replays every contact/pin/archive/lock as an event: do not drop any.
+                .with_event_delivery(whatsapp_rust::bot::EventDelivery::BoundedConcurrent { capacity: 16384, max_concurrency: 16 })
                     .on_qr_code(move |code, timeout| {
                         let w = w_qr.clone();
                         async move {
@@ -2538,6 +2541,20 @@ fn main() {
                         let w = w_conn.clone();
                         async move {
                             EVER_CONNECTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                            // First run with this build (no saved contacts yet): replay the account's app state so
+                            // contact names, pins, archives, mutes and locked chats from before are applied too.
+                            if store::all_contacts().map(|c| c.is_empty()).unwrap_or(false) && !RESYNC_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                let c2 = client.clone();
+                                tokio::spawn(async move {
+                                    use whatsapp_rust::{AppStateResyncMode, WAPatchName};
+                                    tokio::time::sleep(std::time::Duration::from_secs(20)).await; // let the initial sync settle
+                                    let cols = [WAPatchName::CriticalUnblockLow, WAPatchName::Regular, WAPatchName::RegularHigh, WAPatchName::RegularLow];
+                                    match c2.resync_app_state(cols, AppStateResyncMode::Snapshot).await {
+                                        Ok(r) => log_line(&format!("app-state resync: synced {:?}, unsynced {:?}", r.synced, r.unsynced().collect::<Vec<_>>())),
+                                        Err(e) => log_line(&format!("app-state resync failed: {e}")),
+                                    }
+                                });
+                            }
                             *CLIENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(client.clone());
                             let w2 = w.clone();
                             let _ = slint::invoke_from_event_loop(move || {
