@@ -228,6 +228,7 @@ export component ChatPane inherits Rectangle {
     in property <bool> chat-pinned;
     in property <bool> chat-muted;
     in property <bool> chat-archived;
+    in property <bool> chat-locked;
     in property <bool> chat-favorite;
     in property <bool> chat-unread;
     callback back();
@@ -457,7 +458,7 @@ export component ChatPane inherits Rectangle {
         x: parent.width - 240px - 12px;
         y: 58px;
         width: 240px;
-        height: 9 * 40px + 12px;
+        height: 10 * 40px + 12px;
         VerticalLayout {
             padding-top: 6px;
             padding-bottom: 6px;
@@ -466,6 +467,7 @@ export component ChatPane inherits Rectangle {
             MenuItem { label: root.chat-pinned ? "Unpin chat" : "Pin chat"; icon: "pin"; clicked => { root.menu = false; root.chat-action(root.chat-pinned ? "unpin" : "pin"); } }
             MenuItem { label: root.chat-muted ? "Unmute notifications" : "Mute notifications"; icon: "mute"; clicked => { root.menu = false; if root.chat-muted { root.chat-action("unmute"); } else { root.ask-mute(); } } }
             MenuItem { label: root.chat-archived ? "Unarchive chat" : "Archive chat"; icon: "archive"; clicked => { root.menu = false; root.chat-action(root.chat-archived ? "unarchive" : "archive"); } }
+            MenuItem { label: root.chat-locked ? "Unlock chat" : "Lock chat"; icon: "lock"; clicked => { root.menu = false; root.chat-action(root.chat-locked ? "unlock" : "lock"); } }
             MenuItem { label: root.chat-favorite ? "Remove from favorites" : "Add to favorites"; icon: "star"; clicked => { root.menu = false; root.chat-action(root.chat-favorite ? "unfav" : "fav"); } }
             MenuItem { label: root.chat-unread ? "Mark as read" : "Mark as unread"; icon: "check"; clicked => { root.menu = false; root.chat-action(root.chat-unread ? "read" : "unread"); } }
             MenuItem { label: "Close chat"; icon: "close"; clicked => { root.menu = false; root.close-chat(); } }

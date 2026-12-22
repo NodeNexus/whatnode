@@ -85,6 +85,7 @@ export component ChatListPanel inherits Rectangle {
     callback new-chat();
     callback new-group();
     callback archived();
+    callback locked();
     callback starred();
     callback soon(string);
     callback chat-action(string, string);
@@ -243,7 +244,7 @@ export component ChatListPanel inherits Rectangle {
                     pointer-event(e) => {
                         if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
                             root.ctx-chat = c;
-                            root.ctx-y = min(max(self.absolute-position.y - root.absolute-position.y + 40px, 80px), root.height - 8 * 40px - 24px);
+                            root.ctx-y = min(max(self.absolute-position.y - root.absolute-position.y + 40px, 80px), root.height - 9 * 40px - 24px);
                             root.menu = "row";
                         }
                     }
@@ -258,13 +259,14 @@ export component ChatListPanel inherits Rectangle {
         x: parent.width - 230px - 12px;
         y: 60px;
         width: 230px;
-        height: 4 * 40px + 12px;
+        height: 5 * 40px + 12px;
         VerticalLayout {
             padding-top: 6px;
             padding-bottom: 6px;
             MenuItem { label: "New group"; icon: "people"; clicked => { root.menu = ""; root.new-group(); } }
             MenuItem { label: "Starred messages"; icon: "star"; clicked => { root.menu = ""; root.starred(); } }
             MenuItem { label: "Archived chats"; icon: "archive"; clicked => { root.menu = ""; root.archived(); } }
+            MenuItem { label: "Locked chats"; icon: "lock"; clicked => { root.menu = ""; root.locked(); } }
             MenuItem { label: "Select chats"; icon: "check"; enabled: false; hint: "soon"; }
         }
     }
@@ -272,7 +274,7 @@ export component ChatListPanel inherits Rectangle {
         x: 70px;
         y: root.ctx-y;
         width: 230px;
-        height: 8 * 40px + 12px;
+        height: 9 * 40px + 12px;
         VerticalLayout {
             padding-top: 6px;
             padding-bottom: 6px;
@@ -285,6 +287,7 @@ export component ChatListPanel inherits Rectangle {
                 clicked => { root.menu = ""; if root.ctx-chat.muted { root.chat-action(root.ctx-jid, "unmute"); } else { root.ask-mute(root.ctx-jid); } }
             }
             MenuItem { label: root.ctx-chat.archived ? "Unarchive chat" : "Archive chat"; icon: "archive"; clicked => { root.menu = ""; root.chat-action(root.ctx-jid, root.ctx-chat.archived ? "unarchive" : "archive"); } }
+            MenuItem { label: root.ctx-chat.locked ? "Unlock chat" : "Lock chat"; icon: "lock"; clicked => { root.menu = ""; root.chat-action(root.ctx-jid, root.ctx-chat.locked ? "unlock" : "lock"); } }
             MenuItem { label: root.ctx-chat.favorite ? "Remove from favorites" : "Add to favorites"; icon: "star"; clicked => { root.menu = ""; root.chat-action(root.ctx-jid, root.ctx-chat.favorite ? "unfav" : "fav"); } }
             MenuItem {
                 label: (root.ctx-chat.unread > 0 || root.ctx-chat.marked-unread) ? "Mark as read" : "Mark as unread";
@@ -302,15 +305,20 @@ export component ArchivedPanel inherits Rectangle {
     callback back();
     callback select(string);
     callback unarchive(string);
+    in property <string> title: "Archived";
+    in property <string> action-label: "Unarchive chat";
+    in property <string> empty-title: "No archived chats";
+    in property <string> empty-body: "Archive a chat from its right-click menu and it will be kept here.";
+    in property <string> empty-icon: "archive";
     property <string> menu-jid: "";
     property <length> menu-y: 0px;
     background: Theme.panel-bg;
     VerticalLayout {
-        ScreenHeader { title: "Archived"; lead-clicked => { root.back(); } }
+        ScreenHeader { title: root.title; lead-clicked => { root.back(); } }
         if root.chats.length == 0: EmptyState {
-            icon: "archive";
-            title: "No archived chats";
-            body: "Archive a chat from its right-click menu and it will be kept here.";
+            icon: root.empty-icon;
+            title: root.empty-title;
+            body: root.empty-body;
         }
         if root.chats.length > 0: ListView {
             for c in root.chats: Rectangle {
@@ -342,7 +350,7 @@ export component ArchivedPanel inherits Rectangle {
         VerticalLayout {
             padding-top: 6px;
             padding-bottom: 6px;
-            MenuItem { label: "Unarchive chat"; icon: "archive"; clicked => { root.unarchive(root.menu-jid); root.menu-jid = ""; } }
+            MenuItem { label: root.action-label; icon: root.empty-icon; clicked => { root.unarchive(root.menu-jid); root.menu-jid = ""; } }
         }
     }
 }

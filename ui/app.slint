@@ -54,6 +54,8 @@ export component MainWindow inherits Window {
     callback load-starred();
     callback chat-action(string, string);
     in property <[ChatItem]> archived-chats;
+    in property <[ChatItem]> locked-chats;
+    in property <bool> selected-locked: false;
     in property <bool> selected-pinned: false;
     in property <bool> selected-muted: false;
     in property <bool> selected-archived: false;
@@ -199,6 +201,7 @@ export component MainWindow inherits Window {
                 new-chat => { root.dialog = "new-chat"; }
                 new-group => { root.dialog = "new-group"; }
                 archived => { root.list-sub = "archived"; }
+                locked => { root.list-sub = "locked"; }
                 starred => { root.list-sub = "starred"; root.load-starred(); }
                 archived-count: root.archived-chats.length;
                 chat-action(j, a) => { root.chat-action(j, a); }
@@ -210,6 +213,18 @@ export component MainWindow inherits Window {
                 back => { root.list-sub = ""; }
                 select(j) => { root.open-chat(j); }
                 unarchive(j) => { root.chat-action(j, "unarchive"); }
+            }
+            if root.nav == "chats" && root.list-sub == "locked": ArchivedPanel {
+                chats: root.locked-chats;
+                selected-jid: root.selected-jid;
+                title: "Locked chats";
+                action-label: "Unlock chat";
+                empty-icon: "lock";
+                empty-title: "No locked chats";
+                empty-body: "Chats you lock (here or on your phone) are hidden from the main list and from search, and are kept here.";
+                back => { root.list-sub = ""; }
+                select(j) => { root.open-chat(j); }
+                unarchive(j) => { root.chat-action(j, "unlock"); }
             }
             if root.nav == "chats" && root.list-sub == "starred": StarredPanel {
                 items: root.starred-items;
@@ -273,6 +288,7 @@ export component MainWindow inherits Window {
                 chat-pinned: root.selected-pinned;
                 chat-muted: root.selected-muted;
                 chat-archived: root.selected-archived;
+                chat-locked: root.selected-locked;
                 chat-favorite: root.selected-favorite;
                 chat-unread: root.selected-unread;
                 chat-action(a) => { root.chat-action(root.selected-jid, a); }

@@ -507,7 +507,7 @@ fn reload_all() {
                 } else {
                     vec![Msg { text: c.last_text, mine: c.last_mine, ts: c.last_ts, sender: String::new(), id: None, ..Default::default() }]
                 };
-                Chat { jid: c.jid, name, unread: c.unread, loaded: is_sel, msgs, pinned: c.pinned, archived: c.archived, mute_until: c.mute_until, favorite: c.favorite, marked_unread: c.marked_unread }
+                Chat { jid: c.jid, name, unread: c.unread, loaded: is_sel, msgs, pinned: c.pinned, archived: c.archived, locked: c.locked, mute_until: c.mute_until, favorite: c.favorite, marked_unread: c.marked_unread }
             })
             .collect();
         // Messages still sending, or that failed, exist only in memory: put them back.
@@ -669,6 +669,7 @@ fn send_read_receipts(chat_jid: &str, targets: Vec<(Option<String>, String)>) {
 struct Chat {
     pinned: bool,
     archived: bool,
+    locked: bool,
     mute_until: i64,
     favorite: bool,
     marked_unread: bool,
@@ -1157,6 +1158,8 @@ fn start_chat_action(w: &slint::Weak<MainWindow>, jid: &str, action: &str) {
         "unpin" => ("Unpin", Some((store::ChatFlag::Pinned, false)), None),
         "archive" => ("Archive", Some((store::ChatFlag::Archived, true)), None),
         "unarchive" => ("Unarchive", Some((store::ChatFlag::Archived, false)), None),
+        "lock" => ("Lock chat", Some((store::ChatFlag::Locked, true)), None),
+        "unlock" => ("Unlock chat", Some((store::ChatFlag::Locked, false)), None),
         "fav" => ("Add favorite", Some((store::ChatFlag::Favorite, true)), None),
         "unfav" => ("Remove favorite", Some((store::ChatFlag::Favorite, false)), None),
         "unread" => ("Mark unread", Some((store::ChatFlag::MarkedUnread, true)), None),
@@ -1205,6 +1208,8 @@ fn start_chat_action(w: &slint::Weak<MainWindow>, jid: &str, action: &str) {
                     (Some((store::ChatFlag::Pinned, false)), ..) => ca.unpin_chat(&chat).await,
                     (Some((store::ChatFlag::Archived, true)), ..) => ca.archive_chat(&chat, None).await,
                     (Some((store::ChatFlag::Archived, false)), ..) => ca.unarchive_chat(&chat, None).await,
+                    (Some((store::ChatFlag::Locked, true)), ..) => ca.lock_chat(&chat).await,
+                    (Some((store::ChatFlag::Locked, false)), ..) => ca.unlock_chat(&chat).await,
                     (Some((store::ChatFlag::MarkedUnread, on)), ..) => ca.mark_chat_as_read(&chat, !on, None).await,
                     (Some((store::ChatFlag::Favorite, _)), _, Some(list)) => {
                         let mut action = wa::sync_action_value::FavoritesAction::default();
@@ -1501,6 +1506,37 @@ fn start_block_or_leave(w: &slint::Weak<MainWindow>, jid: &str, action: &str) {
     );
 }
 
+thread_local! {
+    /// Saved contact names by phone/LID user part, for names shown above group messages.
+    static CONTACTS: RefCell<std::collections::HashMap<String, String>> = RefCell::new(Default::default());
+    static CONTACT_REFRESH_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn load_contact_cache() {
+    let rows = store::all_contacts().unwrap_or_default();
+    CONTACTS.with(|c| *c.borrow_mut() = rows.into_iter().map(|(j, n)| (user_of(&j), n)).collect());
+}
+
+fn contact_name(jid: Option<&str>) -> Option<String> {
+    let j = jid?;
+    CONTACTS.with(|c| c.borrow().get(&user_of(j)).cloned())
+}
+
+/// A phone sync delivers hundreds of contacts at once: rebuild the views once, shortly after the last one.
+fn schedule_contact_refresh(w: slint::Weak<MainWindow>) {
+    if CONTACT_REFRESH_PENDING.with(|p| p.replace(true)) {
+        return;
+    }
+    slint::Timer::single_shot(std::time::Duration::from_millis(600), move || {
+        CONTACT_REFRESH_PENDING.with(|p| p.set(false));
+        load_contact_cache();
+        reload_all();
+        if let Some(ui) = w.upgrade() {
+            refresh(&ui);
+        }
+    });
+}
+
 /// Star or unstar a message; syncs to the account's other devices through app state.
 fn start_star(w: &slint::Weak<MainWindow>, jid: &str, id: &str, on: bool) {
     let Some(client) = current_client() else { return show_toast(w, "Star failed: not connected".into()) };
@@ -1785,18 +1821,22 @@ fn refresh(ui: &MainWindow) {
                     favorite: c.favorite,
                     marked_unread: c.marked_unread,
                     archived: c.archived,
+                    locked: c.locked,
                 }
             }
         };
-        let items: Vec<ChatItem> = order.iter().filter(|c| !c.archived).map(make_item).collect();
-        let archived: Vec<ChatItem> = order.iter().filter(|c| c.archived).map(make_item).collect();
+        let items: Vec<ChatItem> = order.iter().filter(|c| !c.archived && !c.locked).map(make_item).collect();
+        let archived: Vec<ChatItem> = order.iter().filter(|c| c.archived && !c.locked).map(make_item).collect();
+        let locked: Vec<ChatItem> = order.iter().filter(|c| c.locked).map(make_item).collect();
         ui.set_archived_chats(ModelRc::new(VecModel::from(archived)));
-        ui.set_total_unread(s.chats.iter().filter(|c| !c.archived && !is_muted(c)).map(|c| c.unread.max(c.marked_unread as i32)).sum::<i32>());
+        ui.set_locked_chats(ModelRc::new(VecModel::from(locked)));
+        ui.set_total_unread(s.chats.iter().filter(|c| !c.archived && !c.locked && !is_muted(c)).map(|c| c.unread.max(c.marked_unread as i32)).sum::<i32>());
         ui.set_chats(ModelRc::new(VecModel::from(items)));
         if let Some(c) = s.selected.as_deref().and_then(|j| s.chats.iter().find(|c| c.jid == j)) {
             ui.set_selected_pinned(c.pinned);
             ui.set_selected_muted(is_muted(c));
             ui.set_selected_archived(c.archived);
+            ui.set_selected_locked(c.locked);
             ui.set_selected_favorite(c.favorite);
             ui.set_selected_unread(c.marked_unread);
         }
@@ -1847,7 +1887,7 @@ fn refresh(ui: &MainWindow) {
                         text: if m.deleted { "This message was deleted".into() } else { m.text.trim_end().into() },
                         mine: m.mine,
                         time: hhmm(m.ts).into(),
-                        sender: m.sender.into(),
+                        sender: contact_name(m.sender_jid.as_deref()).unwrap_or(m.sender).into(),
                         status,
                         day: day.into(),
                         reply: m.reply_text.clone().unwrap_or_default().into(),
@@ -2188,6 +2228,7 @@ fn main() {
     let _ = PIC_TX.set(ptx);
     let pic_rx = Some(prx);
     load_history();
+    load_contact_cache();
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.invoke_set_dark(load_dark());
     ui.on_theme_changed(|dark| {
@@ -2474,8 +2515,8 @@ fn main() {
                     }
                 };
 
-                let (w_qr, w_conn, w_msg, w_out, w_hist, w_disc, w_sync, w_chat) =
-                    (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
+                let (w_qr, w_conn, w_msg, w_out, w_hist, w_disc, w_sync, w_chat, w_contact) =
+                    (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
                 let bot = Bot::builder()
                     .with_backend(store)
                     .on_qr_code(move |code, timeout| {
@@ -2550,7 +2591,7 @@ fn main() {
                         }
                     })
                     .on_event_for(
-                        &[EventKind::PinUpdate, EventKind::MuteUpdate, EventKind::ArchiveUpdate, EventKind::MarkChatAsReadUpdate, EventKind::FavoritesUpdate],
+                        &[EventKind::PinUpdate, EventKind::MuteUpdate, EventKind::ArchiveUpdate, EventKind::LockChatUpdate, EventKind::MarkChatAsReadUpdate, EventKind::FavoritesUpdate],
                         move |ev, _client| {
                             // Chat settings changed on the phone (or echoed from this device).
                             let w = w_chat.clone();
@@ -2563,6 +2604,7 @@ fn main() {
                                 let ch = match &*ev {
                                     Event::PinUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::Pinned, u.action.pinned.unwrap_or(false)),
                                     Event::ArchiveUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::Archived, u.action.archived.unwrap_or(false)),
+                                    Event::LockChatUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::Locked, u.action.locked.unwrap_or(false)),
                                     Event::MarkChatAsReadUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::MarkedUnread, !u.action.read.unwrap_or(true)),
                                     Event::MuteUpdate(u) => {
                                         let m = if u.action.muted.unwrap_or(false) { u.action.mute_end_timestamp.unwrap_or(-1) } else { 0 };
@@ -2591,6 +2633,31 @@ fn main() {
                             }
                         },
                     )
+                    .on_event_for(&[EventKind::ContactUpdate], move |ev, _client| {
+                        // Names saved in the phone's address book.
+                        let w = w_contact.clone();
+                        async move {
+                            let Event::ContactUpdate(u) = &*ev else { return };
+                            let name = u.action.full_name.clone().filter(|n| !n.trim().is_empty()).or_else(|| u.action.first_name.clone().filter(|n| !n.trim().is_empty()));
+                            let Some(name) = name else { return };
+                            let mut keys = vec![u.jid.to_string()];
+                            keys.extend(u.action.lid_jid.clone());
+                            keys.extend(u.action.pn_jid.clone());
+                            let _ = slint::invoke_from_event_loop(move || {
+                                for k in keys.iter().filter(|k| !k.ends_with("@g.us")) {
+                                    if let Err(e) = store::set_contact(k, &name) {
+                                        log_line(&format!("db: set_contact failed: {e}"));
+                                    }
+                                    // The chat is stored under the canonical (LID) address.
+                                    let c = canon_jid(k);
+                                    if &c != k {
+                                        let _ = store::set_contact(&c, &name);
+                                    }
+                                }
+                                schedule_contact_refresh(w);
+                            });
+                        }
+                    })
                     .on_event_for(&[EventKind::HistorySync], move |ev, _client| {
                         let w = w_hist.clone();
                         async move {

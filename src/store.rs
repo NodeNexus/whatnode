@@ -48,6 +48,8 @@ pub struct StoredChat {
     pub mute_until: i64,
     pub favorite: bool,
     pub marked_unread: bool,
+    /// In the account's "locked chats" folder: kept out of the main list, search and unread counts.
+    pub locked: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -59,7 +61,7 @@ pub struct SearchHit {
 
 static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
 
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 
 /// Open (creating if needed) the database and apply migrations.
 pub fn open(path: &Path) -> Result<()> {
@@ -192,7 +194,16 @@ fn migrate(conn: &Connection) -> Result<()> {
              COMMIT;",
         )?;
     }
-    debug_assert!(SCHEMA_VERSION == 6);
+    if version < 7 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE chats ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE contacts (jid TEXT PRIMARY KEY, name TEXT NOT NULL);
+             PRAGMA user_version = 7;
+             COMMIT;",
+        )?;
+    }
+    debug_assert!(SCHEMA_VERSION == 7);
     Ok(())
 }
 
@@ -315,6 +326,7 @@ pub fn merge_alias_chats() -> Result<usize> {
                         archived = MAX(archived, (SELECT archived FROM chats WHERE jid = ?2)),
                         favorite = MAX(favorite, (SELECT favorite FROM chats WHERE jid = ?2)),
                         marked_unread = MAX(marked_unread, (SELECT marked_unread FROM chats WHERE jid = ?2)),
+                        locked = MAX(locked, (SELECT locked FROM chats WHERE jid = ?2)),
                         mute_until = CASE WHEN mute_until = -1 OR (SELECT mute_until FROM chats WHERE jid = ?2) = -1 THEN -1
                                           ELSE MAX(mute_until, (SELECT mute_until FROM chats WHERE jid = ?2)) END
                      WHERE jid = ?1",
@@ -343,8 +355,11 @@ fn with<T>(f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
 
 fn upsert_chat_on(conn: &Connection, jid: &str, name: &str) -> Result<()> {
     conn.prepare_cached(
-        "INSERT INTO chats(jid, name) VALUES (?1, ?2)
-         ON CONFLICT(jid) DO UPDATE SET name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END",
+        "INSERT INTO chats(jid, name) VALUES (?1, COALESCE((SELECT name FROM contacts WHERE jid = ?1 AND name != ''), ?2))
+         ON CONFLICT(jid) DO UPDATE SET name = CASE
+             WHEN EXISTS (SELECT 1 FROM contacts WHERE jid = chats.jid AND name != '') THEN chats.name
+             WHEN excluded.name != '' THEN excluded.name
+             ELSE chats.name END",
     )?
     .execute(params![jid, name])?;
     Ok(())
@@ -499,7 +514,7 @@ pub fn load_chats() -> Result<Vec<StoredChat>> {
             "SELECT c.jid, c.name, c.unread, c.last_ts,
                     COALESCE((SELECT CASE WHEN m.deleted = 1 THEN 'This message was deleted' ELSE m.text END FROM messages m WHERE m.chat_jid = c.jid ORDER BY m.ts DESC LIMIT 1), ''),
                     COALESCE((SELECT mine FROM messages m WHERE m.chat_jid = c.jid ORDER BY m.ts DESC LIMIT 1), 0),
-                    c.pinned, c.archived, c.mute_until, c.favorite, c.marked_unread
+                    c.pinned, c.archived, c.mute_until, c.favorite, c.marked_unread, c.locked
              FROM chats c ORDER BY c.last_ts ASC",
         )?;
         let rows = st.query_map([], |r| {
@@ -509,6 +524,7 @@ pub fn load_chats() -> Result<Vec<StoredChat>> {
                 mute_until: r.get(8)?,
                 favorite: r.get::<_, i64>(9)? != 0,
                 marked_unread: r.get::<_, i64>(10)? != 0,
+                locked: r.get::<_, i64>(11)? != 0,
             })
         })?;
         rows.collect()
@@ -704,7 +720,7 @@ pub fn starred_messages(limit: usize) -> Result<Vec<(String, String, StoredMsg)>
     with(|c| {
         let sql = format!(
             "SELECT m.chat_jid, c.name, m.ts, m.mine, m.sender, m.text, m.wa_id, m.sender_jid, m.starred, m.reply_id, m.reply_text, m.edited, m.deleted, m.forwarded
-             FROM messages m JOIN chats c ON c.jid = m.chat_jid WHERE m.starred = 1 ORDER BY m.ts DESC LIMIT {limit}"
+             FROM messages m JOIN chats c ON c.jid = m.chat_jid WHERE m.starred = 1 AND c.locked = 0 ORDER BY m.ts DESC LIMIT {limit}"
         );
         let mut st = c.prepare(&sql)?;
         let rows = st.query_map([], |r| {
@@ -724,6 +740,28 @@ pub fn starred_messages(limit: usize) -> Result<Vec<(String, String, StoredMsg)>
     })
 }
 
+/// Remember a saved contact name (from the phone's address book) and apply it to the chat now.
+/// The name wins over the push name the contact chose for themselves, now and for later messages.
+pub fn set_contact(jid: &str, name: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        return Ok(());
+    }
+    with(|c| {
+        c.execute("INSERT INTO contacts(jid, name) VALUES (?1, ?2) ON CONFLICT(jid) DO UPDATE SET name = ?2", params![jid, name])?;
+        c.execute("UPDATE chats SET name = ?2 WHERE jid = ?1 AND name != ?2", params![jid, name])?;
+        Ok(())
+    })
+}
+
+/// Every known contact name as (jid, name).
+pub fn all_contacts() -> Result<Vec<(String, String)>> {
+    with(|c| {
+        let mut st = c.prepare("SELECT jid, name FROM contacts WHERE name != ''")?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    })
+}
+
 /// Per-chat flags that sync through WhatsApp app state.
 #[derive(Clone, Copy, Debug)]
 pub enum ChatFlag {
@@ -731,6 +769,7 @@ pub enum ChatFlag {
     Archived,
     Favorite,
     MarkedUnread,
+    Locked,
 }
 
 pub fn set_chat_flag(jid: &str, flag: ChatFlag, on: bool) -> Result<()> {
@@ -739,6 +778,7 @@ pub fn set_chat_flag(jid: &str, flag: ChatFlag, on: bool) -> Result<()> {
         ChatFlag::Archived => "archived",
         ChatFlag::Favorite => "favorite",
         ChatFlag::MarkedUnread => "marked_unread",
+        ChatFlag::Locked => "locked",
     };
     with(|c| {
         c.execute(&format!("INSERT INTO chats(jid, {col}) VALUES (?1, ?2) ON CONFLICT(jid) DO UPDATE SET {col} = ?2"), params![jid, on as i64])?;
@@ -809,7 +849,7 @@ pub fn search(input: &str, limit: usize) -> Result<Vec<SearchHit>> {
              FROM messages_fts
              JOIN messages m ON m.id = messages_fts.rowid
              JOIN chats c ON c.jid = m.chat_jid
-             WHERE messages_fts MATCH ?1
+             WHERE messages_fts MATCH ?1 AND c.locked = 0
              ORDER BY m.ts DESC LIMIT ?2",
         )?;
         let rows = st.query_map(params![q, limit as i64], |r| {
@@ -1087,6 +1127,30 @@ mod tests {
         let l = link_messages(j, 10).unwrap();
         assert_eq!(l.len(), 1);
         assert!(l[0].1.contains("example.com"));
+    }
+
+    #[test]
+    fn contact_name_beats_push_name_and_locked_chats_leave_search() {
+        fresh();
+        let j = "9990001@lid";
+        add_message(j, "PushName", &idmsg(1, "", "secretword hello", "C1")).unwrap();
+        set_contact(j, "Saved Name").unwrap();
+        assert_eq!(load_chats().unwrap().into_iter().find(|c| c.jid == j).unwrap().name, "Saved Name");
+        // a later message carrying the push name must not replace the saved name
+        add_message(j, "PushName", &idmsg(2, "", "another", "C2")).unwrap();
+        rename_chat(j, "PushName").unwrap();
+        assert_eq!(load_chats().unwrap().into_iter().find(|c| c.jid == j).unwrap().name, "Saved Name");
+        // a chat created after the contact is known starts with the saved name
+        set_contact("9990002@lid", "Early Contact").unwrap();
+        add_message("9990002@lid", "Other", &idmsg(3, "", "x", "C3")).unwrap();
+        assert_eq!(load_chats().unwrap().into_iter().find(|c| c.jid == "9990002@lid").unwrap().name, "Early Contact");
+        assert_eq!(set_contact(j, "  ").is_ok(), true, "blank names are ignored");
+        assert!(all_contacts().unwrap().iter().any(|(k, n)| k == j && n == "Saved Name"));
+
+        assert!(!search("secretword", 10).unwrap().is_empty());
+        set_chat_flag(j, ChatFlag::Locked, true).unwrap();
+        assert!(search("secretword", 10).unwrap().is_empty(), "locked chats are not searchable");
+        assert!(load_chats().unwrap().into_iter().find(|c| c.jid == j).unwrap().locked);
     }
 
     #[test]
