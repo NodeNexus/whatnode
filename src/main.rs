@@ -1114,6 +1114,7 @@ async fn pic_worker(mut rx: tokio::sync::mpsc::UnboundedReceiver<String>, w: sli
             Ok(lookup) => {
                 if let Some(pic) = lookup.found() {
                     let url = pic.url.clone();
+                    if !url.starts_with("https://") { continue; }
                     let bytes = tokio::task::spawn_blocking(move || -> Option<Vec<u8>> {
                         let mut r = ureq::get(&url).call().ok()?;
                         r.body_mut().read_to_vec().ok()
