@@ -1003,6 +1003,38 @@ fn data_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(d)
 }
 
+/// Restrict the data folder (session keys, messages, media) to the current Windows user only.
+/// Runs once; the marker file records that it was applied.
+fn lock_down_data_dir() {
+    let dir = data_dir();
+    let marker = dir.join(".acl_done");
+    if std::fs::create_dir_all(&dir).is_err() || marker.exists() {
+        return;
+    }
+    let Ok(user) = std::env::var("USERNAME") else { return };
+    let ok = std::process::Command::new("icacls")
+        .arg(&dir)
+        .args(["/inheritance:r", "/grant:r"])
+        .arg(format!("{user}:(OI)(CI)F"))
+        .args(["/T", "/C", "/Q"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    // Windows EFS: transparent per-user encryption at rest (needs NTFS, not available on Home editions).
+    // Best effort; files created later in the folder inherit it.
+    let _ = std::process::Command::new("cipher")
+        .arg("/e")
+        .arg("/s:".to_string() + &dir.to_string_lossy())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if ok {
+        let _ = std::fs::write(&marker, b"1");
+    }
+}
+
 fn pic_path(jid: &str) -> std::path::PathBuf {
     let safe: String = jid.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     let dir = data_dir().join("pics");
@@ -2559,6 +2591,7 @@ fn main() {
     if log::set_logger(&FileLogger).is_ok() {
         log::set_max_level(level);
     }
+    lock_down_data_dir();
     let ui = MainWindow::new().expect("create window");
     install_slow_wheel(&ui);
     let weak = ui.as_weak();
