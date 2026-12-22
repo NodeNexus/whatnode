@@ -2350,6 +2350,36 @@ mod tests {
     }
 }
 
+/// Mouse-wheel notches scroll 60 px in Slint, which is too fast for lists of 70 px rows. Each notch is
+/// scaled down; touchpad (pixel) scrolling is left alone. `WHATNODE_SCROLL` (0.1 - 2.0) overrides the factor.
+const WHEEL_FACTOR: f32 = 0.4;
+
+fn wheel_factor() -> f32 {
+    std::env::var("WHATNODE_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()).map(|f| f.clamp(0.1, 2.0)).unwrap_or(WHEEL_FACTOR)
+}
+
+fn install_slow_wheel(ui: &MainWindow) {
+    use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+    let factor = wheel_factor();
+    let cursor = std::cell::Cell::new(slint::LogicalPosition::new(0.0, 0.0));
+    ui.window().on_winit_window_event(move |win, ev| match ev {
+        winit::event::WindowEvent::CursorMoved { position, .. } => {
+            let p = position.to_logical::<f32>(win.scale_factor() as f64);
+            cursor.set(slint::LogicalPosition::new(p.x, p.y));
+            EventResult::Propagate
+        }
+        winit::event::WindowEvent::MouseWheel { delta: winit::event::MouseScrollDelta::LineDelta(lx, ly), .. } => {
+            win.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: cursor.get(),
+                delta_x: lx * 60.0 * factor,
+                delta_y: ly * 60.0 * factor,
+            });
+            EventResult::PreventDefault
+        }
+        _ => EventResult::Propagate,
+    });
+}
+
 fn main() {
     let level = match std::env::var("WHATSRUST_LOG").as_deref() {
         Ok("trace") => log::LevelFilter::Trace,
@@ -2360,6 +2390,7 @@ fn main() {
         log::set_max_level(level);
     }
     let ui = MainWindow::new().expect("create window");
+    install_slow_wheel(&ui);
     let weak = ui.as_weak();
     UI_WEAK.with(|u| *u.borrow_mut() = Some(weak.clone()));
     let (ptx, prx) = tokio::sync::mpsc::unbounded_channel::<String>();
