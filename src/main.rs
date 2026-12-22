@@ -736,6 +736,47 @@ fn verify_lock_code(code: &str) -> bool {
     got.len() == want.len() && got.iter().zip(&want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0 // constant time
 }
 
+fn app_lock_path() -> std::path::PathBuf {
+    data_dir().join("applock")
+}
+
+/// The start-up lock is on only if the marker exists AND a code is set (so a missing code can never lock you out).
+fn app_lock_enabled() -> bool {
+    app_lock_path().exists() && lock_code_is_set()
+}
+
+thread_local! {
+    static UNLOCK_FAILS: RefCell<(u32, Option<std::time::Instant>)> = const { RefCell::new((0, None)) };
+}
+
+/// Check the code for the start-up lock; after 5 wrong tries further tries are refused for 30 s.
+fn try_unlock(code: &str) -> Result<bool, u64> {
+    let wait = UNLOCK_FAILS.with(|f| {
+        let f = f.borrow();
+        match f.1 {
+            Some(t) if f.0 >= 5 && t.elapsed().as_secs() < 30 => Some(30 - t.elapsed().as_secs()),
+            _ => None,
+        }
+    });
+    if let Some(w) = wait {
+        return Err(w);
+    }
+    let ok = verify_lock_code(code);
+    UNLOCK_FAILS.with(|f| {
+        let mut f = f.borrow_mut();
+        if ok {
+            *f = (0, None);
+        } else {
+            if f.0 >= 5 {
+                f.0 = 0;
+            }
+            f.0 += 1;
+            f.1 = Some(std::time::Instant::now());
+        }
+    });
+    Ok(ok)
+}
+
 /// Leaving the locked chats: close the open chat if it is a locked one.
 fn relock(w: &slint::Weak<MainWindow>) {
     STATE.with(|s| {
@@ -2773,6 +2814,34 @@ fn main() {
         });
         let w3 = weak.clone();
         ui.on_relock(move || relock(&w3));
+        ui.set_app_lock_on(app_lock_enabled());
+        ui.set_app_locked(app_lock_enabled());
+        let w4 = weak.clone();
+        ui.on_unlock_app(move |c| match try_unlock(&c) {
+            Ok(true) => {
+                if let Some(ui) = w4.upgrade() {
+                    ui.set_app_locked(false);
+                }
+                true
+            }
+            Ok(false) => false,
+            Err(secs) => {
+                show_toast(&w4, format!("Too many wrong codes - try again in {secs} s"));
+                false
+            }
+        });
+        let w5 = weak.clone();
+        ui.on_set_app_lock(move |on| {
+            let r = if on { std::fs::write(app_lock_path(), b"1") } else { std::fs::remove_file(app_lock_path()) };
+            match r {
+                Ok(()) => {
+                    if let Some(ui) = w5.upgrade() {
+                        ui.set_app_lock_on(on);
+                    }
+                }
+                Err(e) => show_toast(&w5, format!("Could not change the start-up lock: {e}")),
+            }
+        });
     }
     {
         let w = weak.clone();

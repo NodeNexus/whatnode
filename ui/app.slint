@@ -2,7 +2,7 @@ import "../assets/GoogleSansFlex.ttf";
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { SearchItem, ChatItem, MsgItem, MediaItem } from "types.slint";
-import { Logo } from "components.slint";
+import { Logo, TextField } from "components.slint";
 import { NavRail, ChatListPanel, ArchivedPanel, StarredPanel } from "sidebar.slint";
 import { ChatPane } from "chat.slint";
 import { InfoPanel } from "info.slint";
@@ -76,6 +76,10 @@ export component MainWindow inherits Window {
     callback check-code(string) -> bool;
     callback set-code(string);
     callback relock();
+    in-out property <bool> app-locked: false;
+    in property <bool> app-lock-on: false;
+    callback unlock-app(string) -> bool;
+    callback set-app-lock(bool);
     in property <bool> older-exhausted: false;
     callback attach(string, string);
     callback react(string, string);
@@ -354,6 +358,10 @@ export component MainWindow inherits Window {
                 connected: !root.offline;
                 storage-info: root.storage-info;
                 version: root.version;
+                app-lock-on: root.app-lock-on;
+                toggle-app-lock() => {
+                    if !root.lock-code-set { root.dialog = "set-code"; } else { root.set-app-lock(!root.app-lock-on); }
+                }
                 set-dark(d) => { root.set-dark(d); }
             }
             if root.nav == "status": SectionDetail { icon: "status"; heading: "Share status updates"; body: "Status is not supported yet. It will appear here when the backend can send and receive it."; }
@@ -521,6 +529,34 @@ export component MainWindow inherits Window {
                 background: Theme.accent;
                 animate width { delay: 250ms; duration: 1100ms; easing: ease-in-out; }
             }
+        }
+    }
+
+    // ---- start-up lock: asks for the locked-chats code before anything is shown ----
+    property <string> unlock-error: "";
+    if root.app-locked: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: Theme.rail-bg;
+        TouchArea { }
+        VerticalLayout {
+            alignment: center;
+            spacing: 14px;
+            Logo { size: 72px; x: (parent.width - self.width) / 2; }
+            Text { text: "WhatNode is locked"; color: Theme.text; font-size: 22px; horizontal-alignment: center; }
+            Rectangle {
+                height: 36px;
+                u1 := TextField {
+                    x: (parent.width - 280px) / 2;
+                    width: 280px;
+                    password: true;
+                    placeholder: "Code";
+                    accepted(t) => {
+                        if root.unlock-app(t) { root.unlock-error = ""; self.text = ""; } else { root.unlock-error = "Wrong code."; self.text = ""; }
+                    }
+                }
+            }
+            Text { text: root.unlock-error; color: Theme.danger; font-size: 13px; horizontal-alignment: center; }
         }
     }
 }

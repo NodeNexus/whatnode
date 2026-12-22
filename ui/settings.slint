@@ -83,6 +83,8 @@ export component SettingsDetail inherits Rectangle {
     in property <bool> connected;
     in property <string> storage-info;
     in property <string> version;
+    in property <bool> app-lock-on;
+    callback toggle-app-lock();
     callback set-dark(bool);
     background: Theme.chat-bg;
 
@@ -140,6 +142,13 @@ export component SettingsDetail inherits Rectangle {
             }
 
             if root.section == "privacy": VerticalLayout {
+                Rectangle {
+                    height: 56px;
+                    background: alta.has-hover ? Theme.hover : transparent;
+                    Text { x: 28px; y: 9px; text: "Lock WhatNode when it starts"; color: Theme.text; font-size: 15px; }
+                    Text { x: 28px; y: 31px; text: root.app-lock-on ? "On - the locked-chats code is asked at every start. Click to turn off." : "Off - click to turn on (uses your locked-chats code)."; color: Theme.text2; font-size: 12px; }
+                    alta := TouchArea { clicked => { root.toggle-app-lock(); } }
+                }
                 Line { label: "End-to-end encryption"; value: "Handled by the protocol library for every message."; }
                 Line { label: "Last seen, profile photo, read receipts"; value: "Managed on your phone. Not readable or editable from this app yet."; }
                 Line { label: "Blocked contacts"; value: "Not supported yet."; }
