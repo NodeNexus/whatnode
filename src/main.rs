@@ -2377,7 +2377,7 @@ mod tests {
     #[test]
     fn logs_hide_phone_numbers_and_long_ids() {
         assert_eq!(redact_digits("send to 919876543210@s.whatsapp.net failed"), "send to **********10@s.whatsapp.net failed");
-        assert_eq!(redact_digits("id 100000000000001@lid"), "id *************99@lid");
+        assert_eq!(redact_digits("id 100000000000001@lid"), "id *************01@lid");
         assert_eq!(redact_digits("1234567 and 123456 and v135 and 2026-12-22"), "*****67 and 123456 and v135 and 2026-12-22");
         assert_eq!(redact_digits("no digits here ✓"), "no digits here ✓");
     }
