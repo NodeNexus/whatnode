@@ -736,6 +736,45 @@ fn verify_lock_code(code: &str) -> bool {
     got.len() == want.len() && got.iter().zip(&want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0 // constant time
 }
 
+/// Windows toast for a new message. Not shown for muted, archived or locked chats, nor for the chat the
+/// user is looking at. Text goes to PowerShell through environment variables, never through the command line.
+fn notify_incoming(ui: &MainWindow, chat: &str, sender: &str, text: &str) {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::os::windows::process::CommandExt;
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    if std::env::var("WHATNODE_NOTIFY").as_deref() == Ok("0") || NOTIFY_OFF.load(Ordering::Relaxed) {
+        return;
+    }
+    let now_ms = chrono::Local::now().timestamp_millis();
+    let Some((name, hidden, selected)) = STATE.with(|s| {
+        let s = s.borrow();
+        s.chats.iter().find(|c| c.jid == chat).map(|c| (c.name.clone(), c.locked || c.archived || c.mute_until == -1 || c.mute_until > now_ms, s.selected.as_deref() == Some(chat)))
+    }) else {
+        return;
+    };
+    if hidden || (selected && !ui.window().is_minimized()) {
+        return;
+    }
+    let now = chrono::Local::now().timestamp();
+    if now - LAST.swap(now, Ordering::Relaxed) < 3 {
+        return;
+    }
+    let title = if name.is_empty() { "WhatNode".to_string() } else { name };
+    let body: String = if sender.is_empty() { text.to_string() } else { format!("{sender}: {text}") }.chars().take(140).collect();
+    const SCRIPT: &str = "[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime];\
+$x=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02);\
+$n=$x.GetElementsByTagName('text');[void]$n.Item(0).AppendChild($x.CreateTextNode($env:WN_TITLE));[void]$n.Item(1).AppendChild($x.CreateTextNode($env:WN_BODY));\
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($x))";
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", SCRIPT])
+        .env("WN_TITLE", title)
+        .env("WN_BODY", body)
+        .creation_flags(0x0800_0000)
+        .spawn();
+}
+
+static NOTIFY_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn app_lock_path() -> std::path::PathBuf {
     data_dir().join("applock")
 }
@@ -3330,8 +3369,14 @@ fn main() {
                                 } else {
                                     dm_name
                                 };
-                                push_message(chat2, name, msg);
-                                if let Some(ui) = w2.upgrade() { refresh(&ui); }
+                                let incoming = (!msg.mine && chrono::Local::now().timestamp() - msg.ts < 60).then(|| (msg.sender.clone(), msg.text.clone()));
+                                push_message(chat2.clone(), name, msg);
+                                if let Some(ui) = w2.upgrade() {
+                                    refresh(&ui);
+                                    if let Some((sender, text)) = incoming {
+                                        notify_incoming(&ui, &chat2, &sender, &text);
+                                    }
+                                }
                             });
                             if is_group {
                                 // Give the UI thread a moment, then fetch names if this group was unknown.

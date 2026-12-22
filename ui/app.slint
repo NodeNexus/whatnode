@@ -14,7 +14,7 @@ export { SearchItem, ChatItem, MsgItem, MediaItem } from "types.slint";
 export { Theme } from "theme.slint";
 
 export component MainWindow inherits Window {
-    title: "WhatNode";
+    title: root.total-unread > 0 ? "(" + root.total-unread + ") WhatNode" : "WhatNode";
     default-font-family: "Google Sans Flex";
     preferred-width: 1100px;
     preferred-height: 720px;
