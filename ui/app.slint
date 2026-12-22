@@ -206,6 +206,7 @@ export component MainWindow inherits Window {
                 locked => { root.list-sub = "locked"; }
                 starred => { root.list-sub = "starred"; root.load-starred(); }
                 archived-count: root.archived-chats.length;
+                locked-count: root.locked-chats.length;
                 chat-action(j, a) => { root.chat-action(j, a); }
                 ask-mute(j) => { root.mute-jid = j; root.dialog = "mute"; }
             }

@@ -91,6 +91,7 @@ export component ChatListPanel inherits Rectangle {
     callback chat-action(string, string);
     callback ask-mute(string);
     in property <int> archived-count: 0;
+    in property <int> locked-count: 0;
 
     in-out property <string> menu: "";       // "", "main", "row"
     property <ChatItem> ctx-chat;
@@ -187,6 +188,19 @@ export component ChatListPanel inherits Rectangle {
                 if root.archived-count > 0: Text { text: root.archived-count; color: Theme.text2; font-size: 13px; vertical-alignment: center; }
             }
             arch := TouchArea { clicked => { root.archived(); } }
+        }
+        if root.search-text == "" && root.filter == "all" && root.locked-count > 0: Rectangle {
+            height: 52px;
+            background: lck.has-hover ? Theme.hover : transparent;
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 24px;
+                Icon { kind: "lock"; width: 22px; height: 22px; tint: Theme.accent-text; y: (parent.height - self.height) / 2; }
+                Text { text: "Locked chats"; color: Theme.text; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; }
+                Text { text: root.locked-count; color: Theme.text2; font-size: 13px; vertical-alignment: center; }
+            }
+            lck := TouchArea { clicked => { root.locked(); } }
         }
         if root.search-text == "": ListView {
             for c in root.chats: Rectangle {
