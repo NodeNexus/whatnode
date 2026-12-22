@@ -1010,10 +1010,37 @@ fn pic_path(jid: &str) -> std::path::PathBuf {
     dir.join(format!("{safe}.jpg"))
 }
 
+/// Hide phone numbers and other long ids in log text: every run of 7 or more digits keeps only its last 2,
+/// so a log pasted into a bug report does not reveal who the user talks to.
+fn redact_digits(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            let run = &chars[start..i];
+            if run.len() >= 7 {
+                out.push_str(&"*".repeat(run.len() - 2));
+                out.extend(&run[run.len() - 2..]);
+            } else {
+                out.extend(run);
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
 fn log_line(msg: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("app.log")) {
-        let _ = writeln!(f, "[{}] {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+        let _ = writeln!(f, "[{}] {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), redact_digits(msg));
     }
 }
 
@@ -2345,6 +2372,14 @@ mod tests {
         assert_eq!(person_address("999@s.whatsapp.net").as_deref(), Some("999@s.whatsapp.net"));
         assert_eq!(person_address("nodomain"), None);
         assert_eq!(person_address("@lid"), None);
+    }
+
+    #[test]
+    fn logs_hide_phone_numbers_and_long_ids() {
+        assert_eq!(redact_digits("send to 919876543210@s.whatsapp.net failed"), "send to **********10@s.whatsapp.net failed");
+        assert_eq!(redact_digits("id 100000000000001@lid"), "id *************99@lid");
+        assert_eq!(redact_digits("1234567 and 123456 and v135 and 2026-12-22"), "*****67 and 123456 and v135 and 2026-12-22");
+        assert_eq!(redact_digits("no digits here ✓"), "no digits here ✓");
     }
 
     #[test]
