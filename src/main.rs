@@ -1606,6 +1606,9 @@ fn take_reply(ui: &MainWindow, jid: &str) -> Result<Option<ReplyTo>, String> {
     Ok(Some(ReplyTo { id, sender_jid, text }))
 }
 
+/// True once the app has been connected (paired) in this run; a QR refresh loop stops after that.
+static EVER_CONNECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LOGGED_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
 
 fn hhmm(ts_secs: i64) -> String {
@@ -2456,319 +2459,339 @@ fn main() {
                 }
             });
 
-            let data_dir = std::env::var("APPDATA").map(|p| format!("{p}\\WhatsRust")).unwrap_or(".".into());
-            let _ = std::fs::create_dir_all(&data_dir);
-            let store = match SqliteStore::open(&format!("{data_dir}\\session.db")).await {
-                Ok(s) => s,
-                Err(e) => {
-                    let w = weak.clone();
-                    let msg = format!("Storage error: {e}");
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = w.upgrade() { ui.set_status(msg.into()); }
-                    });
-                    return;
-                }
-            };
+            loop {
+                let data_dir = std::env::var("APPDATA").map(|p| format!("{p}\\WhatsRust")).unwrap_or(".".into());
+                let _ = std::fs::create_dir_all(&data_dir);
+                let store = match SqliteStore::open(&format!("{data_dir}\\session.db")).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        let w = weak.clone();
+                        let msg = format!("Storage error: {e}");
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = w.upgrade() { ui.set_status(msg.into()); }
+                        });
+                        return;
+                    }
+                };
 
-            let (w_qr, w_conn, w_msg, w_out, w_hist, w_disc, w_sync, w_chat) =
-                (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
-            let bot = Bot::builder()
-                .with_backend(store)
-                .on_qr_code(move |code, timeout| {
-                    let w = w_qr.clone();
-                    async move {
-                        if let Some(buf) = qr_pixels(&code) {
+                let (w_qr, w_conn, w_msg, w_out, w_hist, w_disc, w_sync, w_chat) =
+                    (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
+                let bot = Bot::builder()
+                    .with_backend(store)
+                    .on_qr_code(move |code, timeout| {
+                        let w = w_qr.clone();
+                        async move {
+                            if let Some(buf) = qr_pixels(&code) {
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = w.upgrade() {
+                                        ui.set_qr(Image::from_rgb8(buf));
+                                        ui.set_has_qr(true);
+                                        ui.set_qr_left(timeout.as_secs() as i32);
+                                        ui.set_status(format!("QR valid for {}s", timeout.as_secs()).into());
+                                    }
+                                });
+                            }
+                        }
+                    })
+                    .on_connected(move |client| {
+                        let w = w_conn.clone();
+                        async move {
+                            EVER_CONNECTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                            *CLIENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(client.clone());
+                            let w2 = w.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = w.upgrade() {
-                                    ui.set_qr(Image::from_rgb8(buf));
-                                    ui.set_has_qr(true);
-                                    ui.set_status(format!("QR valid for {}s", timeout.as_secs()).into());
+                                    ui.set_paired(true);
+                                    ui.set_offline(false);
+                                    ui.set_status("Connected".into());
+                                    // The library may have learned new phone<->LID pairs since startup.
+                                    sync_aliases_from_session();
+                                    refresh(&ui);
                                 }
                             });
+                            tokio::spawn(fetch_group_names(client, w2, true));
                         }
-                    }
-                })
-                .on_connected(move |client| {
-                    let w = w_conn.clone();
-                    async move {
-                        *CLIENT.lock().unwrap_or_else(|p| p.into_inner()) = Some(client.clone());
-                        let w2 = w.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = w.upgrade() {
-                                ui.set_paired(true);
-                                ui.set_offline(false);
-                                ui.set_status("Connected".into());
-                                // The library may have learned new phone<->LID pairs since startup.
-                                sync_aliases_from_session();
-                                refresh(&ui);
-                            }
-                        });
-                        tokio::spawn(fetch_group_names(client, w2, true));
-                    }
-                })
-                .on_event_for(&[EventKind::Disconnected, EventKind::ConnectFailure], move |_ev, _client| {
-                    let w = w_disc.clone();
-                    async move {
-                        // The library reconnects on its own; reflect the state and refuse sends meanwhile.
-                        *CLIENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = w.upgrade() { ui.set_offline(true); }
-                        });
-                    }
-                })
-                .on_event_for(&[EventKind::StarUpdate, EventKind::DeleteMessageForMeUpdate], move |ev, _client| {
-                    // Changes made on another device of this account arrive as app-state updates.
-                    let w = w_sync.clone();
-                    async move {
-                        let change: Option<(String, String, Option<bool>)> = match &*ev {
-                            Event::StarUpdate(u) => Some((u.chat_jid.to_string(), u.message_id.clone(), Some(u.action.starred.unwrap_or(false)))),
-                            Event::DeleteMessageForMeUpdate(u) => Some((u.chat_jid.to_string(), u.message_id.clone(), None)),
-                            _ => None,
-                        };
-                        let Some((chat, id, star)) = change else { return };
-                        let _ = slint::invoke_from_event_loop(move || {
-                            let chat = canon_jid(&chat);
-                            let r = match star {
-                                Some(on) => store::set_starred(&chat, &id, on),
-                                None => store::delete_message(&chat, &id),
-                            };
-                            if let Err(e) = r {
-                                log_line(&format!("db: synced change failed: {e}"));
-                            }
-                            reload_all();
-                            if let Some(ui) = w.upgrade() {
-                                refresh_starred(&ui);
-                                refresh(&ui);
-                            }
-                        });
-                    }
-                })
-                .on_event_for(
-                    &[EventKind::PinUpdate, EventKind::MuteUpdate, EventKind::ArchiveUpdate, EventKind::MarkChatAsReadUpdate, EventKind::FavoritesUpdate],
-                    move |ev, _client| {
-                        // Chat settings changed on the phone (or echoed from this device).
-                        let w = w_chat.clone();
+                    })
+                    .on_event_for(&[EventKind::Disconnected, EventKind::ConnectFailure], move |_ev, _client| {
+                        let w = w_disc.clone();
                         async move {
-                            enum Ch {
-                                Flag(String, store::ChatFlag, bool),
-                                Mute(String, i64),
-                                Favs(Vec<String>),
-                            }
-                            let ch = match &*ev {
-                                Event::PinUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::Pinned, u.action.pinned.unwrap_or(false)),
-                                Event::ArchiveUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::Archived, u.action.archived.unwrap_or(false)),
-                                Event::MarkChatAsReadUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::MarkedUnread, !u.action.read.unwrap_or(true)),
-                                Event::MuteUpdate(u) => {
-                                    let m = if u.action.muted.unwrap_or(false) { u.action.mute_end_timestamp.unwrap_or(-1) } else { 0 };
-                                    Ch::Mute(u.jid.to_string(), m)
-                                }
-                                Event::FavoritesUpdate(u) => {
-                                    FAV_KNOWN.store(true, std::sync::atomic::Ordering::SeqCst);
-                                    Ch::Favs(u.action.favorites.iter().filter_map(|f| f.id.clone()).collect())
-                                }
-                                _ => return,
-                            };
+                            // The library reconnects on its own; reflect the state and refuse sends meanwhile.
+                            *CLIENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
                             let _ = slint::invoke_from_event_loop(move || {
-                                let r = match ch {
-                                    Ch::Flag(j, f, on) => store::set_chat_flag(&canon_jid(&j), f, on),
-                                    Ch::Mute(j, m) => store::set_mute(&canon_jid(&j), m),
-                                    Ch::Favs(list) => store::set_favorites(&list.iter().map(|j| canon_jid(j)).collect::<Vec<_>>()),
+                                if let Some(ui) = w.upgrade() { ui.set_offline(true); }
+                            });
+                        }
+                    })
+                    .on_event_for(&[EventKind::StarUpdate, EventKind::DeleteMessageForMeUpdate], move |ev, _client| {
+                        // Changes made on another device of this account arrive as app-state updates.
+                        let w = w_sync.clone();
+                        async move {
+                            let change: Option<(String, String, Option<bool>)> = match &*ev {
+                                Event::StarUpdate(u) => Some((u.chat_jid.to_string(), u.message_id.clone(), Some(u.action.starred.unwrap_or(false)))),
+                                Event::DeleteMessageForMeUpdate(u) => Some((u.chat_jid.to_string(), u.message_id.clone(), None)),
+                                _ => None,
+                            };
+                            let Some((chat, id, star)) = change else { return };
+                            let _ = slint::invoke_from_event_loop(move || {
+                                let chat = canon_jid(&chat);
+                                let r = match star {
+                                    Some(on) => store::set_starred(&chat, &id, on),
+                                    None => store::delete_message(&chat, &id),
                                 };
                                 if let Err(e) = r {
-                                    log_line(&format!("db: synced chat setting failed: {e}"));
+                                    log_line(&format!("db: synced change failed: {e}"));
                                 }
                                 reload_all();
                                 if let Some(ui) = w.upgrade() {
+                                    refresh_starred(&ui);
                                     refresh(&ui);
                                 }
                             });
                         }
-                    },
-                )
-                .on_event_for(&[EventKind::HistorySync], move |ev, _client| {
-                    let w = w_hist.clone();
-                    async move {
-                        let Event::HistorySync(h) = &*ev else { return };
-                        let Some(hs) = h.get() else { return };
-                        let push: std::collections::HashMap<String, String> = hs
-                            .pushnames
-                            .iter()
-                            .filter_map(|p| Some((p.id.clone()?, p.pushname.clone()?)))
-                            .collect();
-                        let mut out: Vec<(String, String, Vec<Msg>)> = Vec::new();
-                        for conv in &hs.conversations {
-                            let jid = conv.id.clone();
-                            if jid.ends_with("@broadcast") || jid.ends_with("@newsletter") { continue; }
-                            let name = conv.name.clone().or_else(|| push.get(&jid).cloned()).unwrap_or_default();
-                            let mut msgs: Vec<Msg> = Vec::new();
-                            for hm in conv.messages.iter() {
-                                let Some(wm) = hm.message.as_option() else { continue };
-                                let Some(text) = wm.message.as_option().and_then(describe_message) else { continue };
-                                let mine = wm.key.as_option().map(|k| k.from_me.unwrap_or(false)).unwrap_or(false);
-                                let is_group = jid.ends_with("@g.us");
-                                let (reply_id, reply_text, forwarded) = wm.message.as_option().map(quote_info).unwrap_or_default();
-                                let key = wm.key.as_option();
-                                let msg_id = wm.key.as_option().and_then(|k| k.id.clone());
-                                let media = msg_id.as_deref().and_then(|id| wm.message.as_option().and_then(|m| media_record(m, id)));
-                                msgs.push(Msg {
-                                    media,
-                                    text,
-                                    mine,
-                                    ts: wm.message_timestamp.unwrap_or(0) as i64,
-                                    sender: if is_group && !mine { wm.push_name.clone().unwrap_or_default() } else { String::new() },
-                                    id: key.and_then(|k| k.id.clone()),
-                                    sender_jid: if mine { None } else { key.and_then(|k| k.participant.clone().or_else(|| k.remote_jid.clone())) },
-                                    reply_id,
-                                    reply_text,
-                                    forwarded,
-                                    ..Default::default()
-                                });
-                            }
-                            // Oldest first (stable, so equal timestamps keep the sync's own order), newest HISTORY_PER_CHAT kept.
-                            msgs.sort_by_key(|m| m.ts);
-                            if msgs.len() > HISTORY_PER_CHAT {
-                                msgs.drain(..msgs.len() - HISTORY_PER_CHAT);
-                            }
-                            if !msgs.is_empty() { out.push((jid, name, msgs)); }
-                        }
-                        let aliases: Vec<(String, String)> = hs
-                            .phone_number_to_lid_mappings
-                            .iter()
-                            .filter_map(|m| Some((user_of(m.pn_jid.as_deref()?), user_of(m.lid_jid.as_deref()?))))
-                            .collect();
-                        if out.is_empty() && aliases.is_empty() { return; }
-                        let _ = slint::invoke_from_event_loop(move || {
-                            learn_aliases(aliases);
-                            sync_aliases_from_session();
-                            merge_history(out);
-                            if let Some(ui) = w.upgrade() { refresh(&ui); }
-                        });
-                    }
-                })
-                .on_logged_out(move |_| {
-                    let w = w_out.clone();
-                    async move {
-                        *CLIENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = w.upgrade() {
-                                ui.set_paired(false);
-                                ui.set_has_qr(false);
-                                ui.set_status("Logged out. Restart to pair again.".into());
-                            }
-                        });
-                    }
-                })
-                .on_message(move |ctx| {
-                    let w = w_msg.clone();
-                    async move {
-                        let src = &ctx.info.source;
-                        // Someone (or another of our devices) reacted to a message.
-                        if let Some(r) = ctx.message.get_base_message().reaction_message.as_option() {
-                            if let Some(target) = r.key.as_option().and_then(|k| k.id.clone()) {
-                                let chat = src.chat.to_string();
-                                let reactor = if src.is_from_me { "me".to_string() } else { src.sender.to_string() };
-                                let emoji = r.text.clone().unwrap_or_default();
-                                let w = w.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    let chat = canon_jid(&chat);
-                                    if let Err(e) = store::set_reaction(&chat, &target, &reactor, &emoji) {
-                                        log_line(&format!("db: set_reaction failed: {e}"));
+                    })
+                    .on_event_for(
+                        &[EventKind::PinUpdate, EventKind::MuteUpdate, EventKind::ArchiveUpdate, EventKind::MarkChatAsReadUpdate, EventKind::FavoritesUpdate],
+                        move |ev, _client| {
+                            // Chat settings changed on the phone (or echoed from this device).
+                            let w = w_chat.clone();
+                            async move {
+                                enum Ch {
+                                    Flag(String, store::ChatFlag, bool),
+                                    Mute(String, i64),
+                                    Favs(Vec<String>),
+                                }
+                                let ch = match &*ev {
+                                    Event::PinUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::Pinned, u.action.pinned.unwrap_or(false)),
+                                    Event::ArchiveUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::Archived, u.action.archived.unwrap_or(false)),
+                                    Event::MarkChatAsReadUpdate(u) => Ch::Flag(u.jid.to_string(), store::ChatFlag::MarkedUnread, !u.action.read.unwrap_or(true)),
+                                    Event::MuteUpdate(u) => {
+                                        let m = if u.action.muted.unwrap_or(false) { u.action.mute_end_timestamp.unwrap_or(-1) } else { 0 };
+                                        Ch::Mute(u.jid.to_string(), m)
                                     }
-                                    if let Some(ui) = w.upgrade() { refresh(&ui); }
-                                });
-                            }
-                            return;
-                        }
-                        // Someone edited or deleted a message (or another of our devices did).
-                        if let Some(p) = ctx.message.get_base_message().protocol_message.as_option() {
-                            use wa::message::protocol_message::Type as PT;
-                            let target = p.key.as_option().and_then(|k| k.id.clone());
-                            let (chat, from_me, sender) = (src.chat.to_string(), src.is_from_me, src.sender.to_string());
-                            let change = match (p.r#type, target) {
-                                (Some(PT::REVOKE), Some(id)) => Some((id, None)),
-                                (Some(PT::MessageEdit), Some(id)) => p.edited_message.as_option().and_then(describe_message).map(|t| (id, Some(t))),
-                                _ => None,
-                            };
-                            if let Some((id, new_text)) = change {
-                                let w = w.clone();
+                                    Event::FavoritesUpdate(u) => {
+                                        FAV_KNOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        Ch::Favs(u.action.favorites.iter().filter_map(|f| f.id.clone()).collect())
+                                    }
+                                    _ => return,
+                                };
                                 let _ = slint::invoke_from_event_loop(move || {
-                                    let chat = canon_jid(&chat);
-                                    apply_remote_change(&chat, &id, new_text, from_me, &sender);
-                                    if let Some(ui) = w.upgrade() { refresh(&ui); }
+                                    let r = match ch {
+                                        Ch::Flag(j, f, on) => store::set_chat_flag(&canon_jid(&j), f, on),
+                                        Ch::Mute(j, m) => store::set_mute(&canon_jid(&j), m),
+                                        Ch::Favs(list) => store::set_favorites(&list.iter().map(|j| canon_jid(j)).collect::<Vec<_>>()),
+                                    };
+                                    if let Err(e) = r {
+                                        log_line(&format!("db: synced chat setting failed: {e}"));
+                                    }
+                                    reload_all();
+                                    if let Some(ui) = w.upgrade() {
+                                        refresh(&ui);
+                                    }
                                 });
                             }
-                            return;
+                        },
+                    )
+                    .on_event_for(&[EventKind::HistorySync], move |ev, _client| {
+                        let w = w_hist.clone();
+                        async move {
+                            let Event::HistorySync(h) = &*ev else { return };
+                            let Some(hs) = h.get() else { return };
+                            let push: std::collections::HashMap<String, String> = hs
+                                .pushnames
+                                .iter()
+                                .filter_map(|p| Some((p.id.clone()?, p.pushname.clone()?)))
+                                .collect();
+                            let mut out: Vec<(String, String, Vec<Msg>)> = Vec::new();
+                            for conv in &hs.conversations {
+                                let jid = conv.id.clone();
+                                if jid.ends_with("@broadcast") || jid.ends_with("@newsletter") { continue; }
+                                let name = conv.name.clone().or_else(|| push.get(&jid).cloned()).unwrap_or_default();
+                                let mut msgs: Vec<Msg> = Vec::new();
+                                for hm in conv.messages.iter() {
+                                    let Some(wm) = hm.message.as_option() else { continue };
+                                    let Some(text) = wm.message.as_option().and_then(describe_message) else { continue };
+                                    let mine = wm.key.as_option().map(|k| k.from_me.unwrap_or(false)).unwrap_or(false);
+                                    let is_group = jid.ends_with("@g.us");
+                                    let (reply_id, reply_text, forwarded) = wm.message.as_option().map(quote_info).unwrap_or_default();
+                                    let key = wm.key.as_option();
+                                    let msg_id = wm.key.as_option().and_then(|k| k.id.clone());
+                                    let media = msg_id.as_deref().and_then(|id| wm.message.as_option().and_then(|m| media_record(m, id)));
+                                    msgs.push(Msg {
+                                        media,
+                                        text,
+                                        mine,
+                                        ts: wm.message_timestamp.unwrap_or(0) as i64,
+                                        sender: if is_group && !mine { wm.push_name.clone().unwrap_or_default() } else { String::new() },
+                                        id: key.and_then(|k| k.id.clone()),
+                                        sender_jid: if mine { None } else { key.and_then(|k| k.participant.clone().or_else(|| k.remote_jid.clone())) },
+                                        reply_id,
+                                        reply_text,
+                                        forwarded,
+                                        ..Default::default()
+                                    });
+                                }
+                                // Oldest first (stable, so equal timestamps keep the sync's own order), newest HISTORY_PER_CHAT kept.
+                                msgs.sort_by_key(|m| m.ts);
+                                if msgs.len() > HISTORY_PER_CHAT {
+                                    msgs.drain(..msgs.len() - HISTORY_PER_CHAT);
+                                }
+                                if !msgs.is_empty() { out.push((jid, name, msgs)); }
+                            }
+                            let aliases: Vec<(String, String)> = hs
+                                .phone_number_to_lid_mappings
+                                .iter()
+                                .filter_map(|m| Some((user_of(m.pn_jid.as_deref()?), user_of(m.lid_jid.as_deref()?))))
+                                .collect();
+                            if out.is_empty() && aliases.is_empty() { return; }
+                            let _ = slint::invoke_from_event_loop(move || {
+                                learn_aliases(aliases);
+                                sync_aliases_from_session();
+                                merge_history(out);
+                                if let Some(ui) = w.upgrade() { refresh(&ui); }
+                            });
                         }
-                        let Some(text) = describe_message(&ctx.message) else { return };
-                        let chat = src.chat.to_string();
-                        let push = ctx.info.push_name.to_string();
-                        let is_group = src.is_group;
-                        // Learn the phone-number <-> LID pair of this person from the message envelope.
-                        let mut alias: Option<(String, String)> = None;
-                        if !is_group {
-                            let others = if src.is_from_me {
-                                [src.recipient.as_ref(), src.recipient_alt.as_ref()]
-                            } else {
-                                [src.sender_alt.as_ref(), None]
+                    })
+                    .on_logged_out(move |_| {
+                        let w = w_out.clone();
+                        async move {
+                            LOGGED_OUT.store(true, std::sync::atomic::Ordering::SeqCst);
+                            *CLIENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = w.upgrade() {
+                                    ui.set_paired(false);
+                                    ui.set_has_qr(false);
+                                    ui.set_status("Logged out. Restart to pair again.".into());
+                                }
+                            });
+                        }
+                    })
+                    .on_message(move |ctx| {
+                        let w = w_msg.clone();
+                        async move {
+                            let src = &ctx.info.source;
+                            // Someone (or another of our devices) reacted to a message.
+                            if let Some(r) = ctx.message.get_base_message().reaction_message.as_option() {
+                                if let Some(target) = r.key.as_option().and_then(|k| k.id.clone()) {
+                                    let chat = src.chat.to_string();
+                                    let reactor = if src.is_from_me { "me".to_string() } else { src.sender.to_string() };
+                                    let emoji = r.text.clone().unwrap_or_default();
+                                    let w = w.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        let chat = canon_jid(&chat);
+                                        if let Err(e) = store::set_reaction(&chat, &target, &reactor, &emoji) {
+                                            log_line(&format!("db: set_reaction failed: {e}"));
+                                        }
+                                        if let Some(ui) = w.upgrade() { refresh(&ui); }
+                                    });
+                                }
+                                return;
+                            }
+                            // Someone edited or deleted a message (or another of our devices did).
+                            if let Some(p) = ctx.message.get_base_message().protocol_message.as_option() {
+                                use wa::message::protocol_message::Type as PT;
+                                let target = p.key.as_option().and_then(|k| k.id.clone());
+                                let (chat, from_me, sender) = (src.chat.to_string(), src.is_from_me, src.sender.to_string());
+                                let change = match (p.r#type, target) {
+                                    (Some(PT::REVOKE), Some(id)) => Some((id, None)),
+                                    (Some(PT::MessageEdit), Some(id)) => p.edited_message.as_option().and_then(describe_message).map(|t| (id, Some(t))),
+                                    _ => None,
+                                };
+                                if let Some((id, new_text)) = change {
+                                    let w = w.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        let chat = canon_jid(&chat);
+                                        apply_remote_change(&chat, &id, new_text, from_me, &sender);
+                                        if let Some(ui) = w.upgrade() { refresh(&ui); }
+                                    });
+                                }
+                                return;
+                            }
+                            let Some(text) = describe_message(&ctx.message) else { return };
+                            let chat = src.chat.to_string();
+                            let push = ctx.info.push_name.to_string();
+                            let is_group = src.is_group;
+                            // Learn the phone-number <-> LID pair of this person from the message envelope.
+                            let mut alias: Option<(String, String)> = None;
+                            if !is_group {
+                                let others = if src.is_from_me {
+                                    [src.recipient.as_ref(), src.recipient_alt.as_ref()]
+                                } else {
+                                    [src.sender_alt.as_ref(), None]
+                                };
+                                let (mut pn, mut lid) = (None, None);
+                                for j in std::iter::once(&src.chat).chain(others.into_iter().flatten()) {
+                                    if j.is_lid() { lid.get_or_insert(j.user.to_string()); }
+                                    else if j.is_pn() { pn.get_or_insert(j.user.to_string()); }
+                                }
+                                if let (Some(p), Some(l)) = (pn, lid) { alias = Some((p, l)); }
+                            }
+                            // A DM's display name comes from the other party's messages only;
+                            // our own messages carry our own push name.
+                            let dm_name = if !is_group && !src.is_from_me { push.clone() } else { String::new() };
+                            let (reply_id, reply_text, forwarded) = quote_info(&ctx.message);
+                            let msg = Msg {
+                                text,
+                                mine: src.is_from_me,
+                                ts: ctx.info.timestamp.as_secs(),
+                                sender: if is_group && !src.is_from_me { push } else { String::new() },
+                                id: Some(ctx.info.id.to_string()),
+                                sender_jid: if src.is_from_me { None } else { Some(src.sender.to_string()) },
+                                reply_id,
+                                reply_text,
+                                forwarded,
+                                media: media_record(&ctx.message, &ctx.info.id),
+                                ..Default::default()
                             };
-                            let (mut pn, mut lid) = (None, None);
-                            for j in std::iter::once(&src.chat).chain(others.into_iter().flatten()) {
-                                if j.is_lid() { lid.get_or_insert(j.user.to_string()); }
-                                else if j.is_pn() { pn.get_or_insert(j.user.to_string()); }
-                            }
-                            if let (Some(p), Some(l)) = (pn, lid) { alias = Some((p, l)); }
-                        }
-                        // A DM's display name comes from the other party's messages only;
-                        // our own messages carry our own push name.
-                        let dm_name = if !is_group && !src.is_from_me { push.clone() } else { String::new() };
-                        let (reply_id, reply_text, forwarded) = quote_info(&ctx.message);
-                        let msg = Msg {
-                            text,
-                            mine: src.is_from_me,
-                            ts: ctx.info.timestamp.as_secs(),
-                            sender: if is_group && !src.is_from_me { push } else { String::new() },
-                            id: Some(ctx.info.id.to_string()),
-                            sender_jid: if src.is_from_me { None } else { Some(src.sender.to_string()) },
-                            reply_id,
-                            reply_text,
-                            forwarded,
-                            media: media_record(&ctx.message, &ctx.info.id),
-                            ..Default::default()
-                        };
-                        let (chat2, w2) = (chat.clone(), w.clone());
-                        let unknown_group = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        let flag = unknown_group.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(pair) = alias {
-                                learn_aliases(vec![pair]);
-                            }
-                            let name = if is_group {
-                                let known = GROUP_NAMES.with(|n| n.borrow().get(&chat2).cloned());
-                                flag.store(known.is_none(), std::sync::atomic::Ordering::Relaxed);
-                                known.unwrap_or_default()
-                            } else {
-                                dm_name
-                            };
-                            push_message(chat2, name, msg);
-                            if let Some(ui) = w2.upgrade() { refresh(&ui); }
-                        });
-                        if is_group {
-                            // Give the UI thread a moment, then fetch names if this group was unknown.
-                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                            if unknown_group.load(std::sync::atomic::Ordering::Relaxed) {
-                                fetch_group_names(ctx.client.clone(), w, false).await;
+                            let (chat2, w2) = (chat.clone(), w.clone());
+                            let unknown_group = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            let flag = unknown_group.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(pair) = alias {
+                                    learn_aliases(vec![pair]);
+                                }
+                                let name = if is_group {
+                                    let known = GROUP_NAMES.with(|n| n.borrow().get(&chat2).cloned());
+                                    flag.store(known.is_none(), std::sync::atomic::Ordering::Relaxed);
+                                    known.unwrap_or_default()
+                                } else {
+                                    dm_name
+                                };
+                                push_message(chat2, name, msg);
+                                if let Some(ui) = w2.upgrade() { refresh(&ui); }
+                            });
+                            if is_group {
+                                // Give the UI thread a moment, then fetch names if this group was unknown.
+                                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                                if unknown_group.load(std::sync::atomic::Ordering::Relaxed) {
+                                    fetch_group_names(ctx.client.clone(), w, false).await;
+                                }
                             }
                         }
+                    })
+                    .build()
+                    .await;
+                match bot {
+                    Ok(bot) => {
+                        let reason = bot.run().await;
+                        eprintln!("session ended: {reason:?}");
                     }
-                })
-                .build()
-                .await;
-            match bot {
-                Ok(bot) => {
-                    let reason = bot.run().await;
-                    eprintln!("session ended: {reason:?}");
+                    Err(e) => eprintln!("bot build failed: {e}"),
                 }
-                Err(e) => eprintln!("bot build failed: {e}"),
+
+                // The session ended. If we never got paired, every QR code of that round expired
+                // and the library shut the connection down: start a new round so the QR refreshes
+                // by itself. A paired session that ended (logout, shutdown) is left alone.
+                if EVER_CONNECTED.load(std::sync::atomic::Ordering::SeqCst) || LOGGED_OUT.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                let w = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w.upgrade() {
+                        ui.set_has_qr(false);
+                        ui.set_status("QR expired - getting a new one…".into());
+                    }
+                });
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
         });
     });

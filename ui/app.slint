@@ -26,6 +26,8 @@ export component MainWindow inherits Window {
     in property <bool> paired: false;
     in property <image> qr;
     in property <bool> has-qr: false;
+    // Seconds until the code on screen is replaced by the next one (set by the backend, counted down here).
+    in-out property <int> qr-left: 0;
     in property <string> status: "Starting…";
     in property <[ChatItem]> chats;
     in property <[MsgItem]> messages;
@@ -154,7 +156,17 @@ export component MainWindow inherits Window {
                         if !root.has-qr: Text { text: "Waiting for QR…"; color: #667781; horizontal-alignment: center; vertical-alignment: center; }
                     }
                 }
-                Text { text: root.status; color: Theme.text2; font-size: 13px; horizontal-alignment: center; }
+                Text {
+                    text: root.has-qr && root.qr-left > 0 ? "New code in " + root.qr-left + " s - it refreshes by itself" : root.status;
+                    color: Theme.text2;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                Timer {
+                    interval: 1s;
+                    running: !root.paired && root.has-qr && root.qr-left > 0;
+                    triggered => { root.qr-left -= 1; }
+                }
             }
         }
     }
@@ -384,6 +396,60 @@ export component MainWindow inherits Window {
             interval: 3500ms;
             running: root.notice != "";
             triggered => { root.notice = ""; }
+        }
+    }
+
+    // ---- startup animation: logo grows in, name fades up, bar sweeps, then the whole screen fades out ----
+    property <int> splash-stage: 0;            // 0 playing, 1 fading out, 2 gone
+    property <length> splash-logo: 44px;
+    property <float> splash-text: 0;
+    property <length> splash-bar: 0px;
+    init => {
+        root.splash-logo = 104px;
+        root.splash-text = 1;
+        root.splash-bar = 160px;
+    }
+    Timer { interval: 1500ms; running: root.splash-stage == 0; triggered => { root.splash-stage = 1; } }
+    Timer { interval: 1950ms; running: root.splash-stage < 2; triggered => { root.splash-stage = 2; } }
+    if root.splash-stage < 2: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: Theme.rail-bg;
+        opacity: root.splash-stage == 0 ? 1 : 0;
+        animate opacity { duration: 420ms; easing: ease-in-out; }
+        TouchArea { }
+        Logo {
+            size: root.splash-logo;
+            x: (parent.width - self.width) / 2;
+            y: parent.height / 2 - 100px + (104px - root.splash-logo) / 2;
+            animate size { duration: 650ms; easing: cubic-bezier(0.2, 0.9, 0.3, 1.2); }
+        }
+        Text {
+            y: parent.height / 2 + 28px;
+            width: parent.width;
+            text: "WhatNode";
+            color: Theme.text;
+            font-size: 28px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            opacity: root.splash-text;
+            animate opacity { delay: 350ms; duration: 600ms; easing: ease-out; }
+        }
+        Rectangle {
+            x: (parent.width - 160px) / 2;
+            y: parent.height / 2 + 84px;
+            width: 160px;
+            height: 3px;
+            border-radius: 2px;
+            background: Theme.divider;
+            Rectangle {
+                x: 0;
+                width: root.splash-bar;
+                height: parent.height;
+                border-radius: 2px;
+                background: Theme.accent;
+                animate width { delay: 250ms; duration: 1100ms; easing: ease-in-out; }
+            }
         }
     }
 }
