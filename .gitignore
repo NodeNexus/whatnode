@@ -1,2 +1,15 @@
 /target
-s0.png
+# Never commit anything that belongs to a user's account or machine
+*.db
+*.db-shm
+*.db-wal
+*.db.bak*
+session*/
+lockcode
+app.log
+media/
+pics/
+# Screenshots may show real chats: review and redact before adding them under docs/screenshots/
+*.png
+!docs/screenshots/*.png
+!assets/*.png

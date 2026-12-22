@@ -2,6 +2,12 @@
 name = "whatsrust"
 version = "0.1.0"
 edition = "2024"
+description = "A fast, tiny, native desktop client for WhatsApp (unofficial), written in Rust with Slint"
+license = "GPL-3.0-only"
+repository = "https://github.com/NodeNexus/whatnode"
+readme = "README.md"
+keywords = ["whatsapp", "desktop", "slint", "messaging", "client"]
+categories = ["gui"]
 
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }

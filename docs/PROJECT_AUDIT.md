@@ -1,6 +1,6 @@
-# WhatNode: full project audit (written to be pasted into another AI for review)
+# WhatNode: project audit (architecture overview, risks and open questions)
 
-Date of snapshot: 2026-12-22. Branch `main`, 13 commits. About 6,200 lines (Rust + Slint). 30 unit tests pass, `cargo check` has no warnings.
+Snapshot: 2026-12-22. About 7,000 lines (Rust + Slint), 36 unit tests, `cargo check` is warning-free.
 Personal data (names, phone numbers, account identifiers) has been left out on purpose.
 
 ## 1. What it is
@@ -55,7 +55,7 @@ Added in the latest session and **only unit-tested, not yet exercised on a live 
 Not built: voice recording, polls, contacts, stickers (sending), multi-select ("Select chats"), status/channels/communities (placeholders), calls (dialog only), reconnect indicator is untested, forwarding of media.
 
 ## 7. Tests
-30 unit tests (`cargo test --bin whatsrust`): store (dedup, pagination, FTS, flags, alias merge, media, links, migrations from legacy data) and main (ordering, duplicates, pending/failed persistence, remote edit/revoke authorship, media records, extension safety, URL extraction, attachment building). The store tests share one process-wide database, so tests that merge aliases must assert on state, not counts (this caused one flaky test, already fixed).
+About 36 unit tests (`cargo test --bin whatsrust`): store (dedup, pagination, FTS, flags, alias merge, media, links, migrations from legacy data) and main (ordering, duplicates, pending/failed persistence, remote edit/revoke authorship, media records, extension safety, URL extraction, attachment building). The store tests share one process-wide database, so tests that merge aliases must assert on state, not counts (this caused one flaky test, already fixed).
 No UI automation and no tests against a live network. Verified-live items are documented in `BUG_REPORT.md`.
 
 ## 8. Known bugs, gaps and risks (please focus here)
