@@ -2176,6 +2176,7 @@ fn refresh(ui: &MainWindow) {
             ui.set_selected_jid(sel.clone().into());
         }
         let reacts = store::reactions_for(&sel).unwrap_or_default();
+        let receipts = store::receipts_for(&sel).unwrap_or_default();
         let now = chrono::Local::now().timestamp();
         let mut prev_day = String::new();
         let mut prev_author: Option<String> = None; // author of the previous incoming message (None after our own)
@@ -2221,6 +2222,7 @@ fn refresh(ui: &MainWindow) {
                         time: hhmm(m.ts).into(),
                         sender: contact_name(m.sender_jid.as_deref()).unwrap_or(m.sender).into(),
                         status,
+                        ticks: if m.mine { m.id.as_ref().and_then(|i| receipts.get(i)).copied().unwrap_or(1) as i32 } else { 0 },
                         day: day.into(),
                         reply: m.reply_text.clone().unwrap_or_default().into(),
                         reaction: reaction_summary(&reacts, m.id.as_deref()).into(),
@@ -2973,6 +2975,7 @@ fn main() {
                     }
                 };
 
+                let w_rcpt = weak.clone();
                 let (w_qr, w_conn, w_msg, w_out, w_hist, w_disc, w_sync, w_chat, w_contact) =
                     (weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone(), weak.clone());
                 let bot = Bot::builder()
@@ -3034,6 +3037,36 @@ fn main() {
                             *CLIENT.lock().unwrap_or_else(|p| p.into_inner()) = None;
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = w.upgrade() { ui.set_offline(true); }
+                            });
+                        }
+                    })
+                    .on_event_for(&[EventKind::Receipt], move |ev, _client| {
+                        // Delivered / read receipts from the people we wrote to (ticks under our messages).
+                        let w = w_rcpt.clone();
+                        async move {
+                            let Event::Receipt(r) = &*ev else { return };
+                            if r.source.is_from_me {
+                                return;
+                            }
+                            let level = match r.r#type {
+                                whatsapp_rust::types::presence::ReceiptType::Delivered => 2,
+                                whatsapp_rust::types::presence::ReceiptType::Read | whatsapp_rust::types::presence::ReceiptType::Played => 3,
+                                _ => return,
+                            };
+                            let chat = r.source.chat.to_string();
+                            let ids: Vec<String> = r.message_ids.iter().map(|i| i.to_string()).collect();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                let chat = canon_jid(&chat);
+                                for id in &ids {
+                                    if let Err(e) = store::set_receipt(&chat, id, level) {
+                                        log_line(&format!("db: receipt failed: {e}"));
+                                    }
+                                }
+                                if STATE.with(|s| s.borrow().selected.as_deref() == Some(chat.as_str())) {
+                                    if let Some(ui) = w.upgrade() {
+                                        refresh(&ui);
+                                    }
+                                }
                             });
                         }
                     })

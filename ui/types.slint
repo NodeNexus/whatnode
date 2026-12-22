@@ -28,6 +28,8 @@ export struct MsgItem {
     time: string,
     sender: string,
     status: int,
+    // 0/1 sent, 2 delivered, 3 read (own messages)
+    ticks: int,
     day: string,
     reply: string,
     reaction: string,

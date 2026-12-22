@@ -61,7 +61,7 @@ pub struct SearchHit {
 
 static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
 
-const SCHEMA_VERSION: i32 = 7;
+const SCHEMA_VERSION: i32 = 8;
 
 /// Open (creating if needed) the database and apply migrations.
 pub fn open(path: &Path) -> Result<()> {
@@ -203,7 +203,15 @@ fn migrate(conn: &Connection) -> Result<()> {
              COMMIT;",
         )?;
     }
-    debug_assert!(SCHEMA_VERSION == 7);
+    if version < 8 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE receipts (chat_jid TEXT NOT NULL, wa_id TEXT NOT NULL, level INTEGER NOT NULL, PRIMARY KEY (chat_jid, wa_id));
+             PRAGMA user_version = 8;
+             COMMIT;",
+        )?;
+    }
+    debug_assert!(SCHEMA_VERSION == 8);
     Ok(())
 }
 
@@ -715,6 +723,26 @@ pub fn reactions_for(jid: &str) -> Result<Vec<(String, String, String)>> {
     })
 }
 
+/// Record that one of our messages was delivered (2) or read (3). Never lowers an existing level.
+pub fn set_receipt(chat: &str, id: &str, level: i64) -> Result<()> {
+    with(|c| {
+        c.execute(
+            "INSERT INTO receipts(chat_jid, wa_id, level) VALUES (?1, ?2, ?3) ON CONFLICT(chat_jid, wa_id) DO UPDATE SET level = MAX(level, ?3)",
+            params![chat, id, level],
+        )?;
+        Ok(())
+    })
+}
+
+/// Delivery levels of the messages of one chat: message id -> 2 delivered / 3 read.
+pub fn receipts_for(chat: &str) -> Result<std::collections::HashMap<String, i64>> {
+    with(|c| {
+        let mut st = c.prepare_cached("SELECT wa_id, level FROM receipts WHERE chat_jid = ?1")?;
+        let rows = st.query_map(params![chat], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        rows.collect()
+    })
+}
+
 /// Starred messages across all chats, newest first: (chat jid, chat name, message).
 pub fn starred_messages(limit: usize) -> Result<Vec<(String, String, StoredMsg)>> {
     with(|c| {
@@ -946,6 +974,17 @@ mod tests {
 
     fn msg(ts: i64, mine: bool, text: &str) -> StoredMsg {
         StoredMsg { ts, mine, sender: String::new(), text: text.into(), wa_id: None, ..Default::default() }
+    }
+
+    #[test]
+    fn receipts_only_go_up() {
+        fresh();
+        set_receipt("rc@lid", "A1", 3).unwrap();
+        set_receipt("rc@lid", "A1", 2).unwrap();
+        set_receipt("rc@lid", "A2", 2).unwrap();
+        let m = receipts_for("rc@lid").unwrap();
+        assert_eq!(m.get("A1"), Some(&3));
+        assert_eq!(m.get("A2"), Some(&2));
     }
 
     #[test]

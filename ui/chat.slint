@@ -73,7 +73,12 @@ component Bubble inherits Rectangle {
             if m.starred: Icon { kind: "star"; width: 12px; height: 12px; tint: Theme.bubble-meta; y: 3px; }
             if m.edited: Text { text: "Edited"; color: Theme.bubble-meta; font-size: 11px; vertical-alignment: center; }
             Text { text: m.time; color: Theme.bubble-meta; font-size: 11px; vertical-alignment: center; }
-            if m.status == 3: Icon { kind: "check"; width: 14px; height: 14px; tint: Theme.bubble-meta; y: 2px; }
+            if m.status == 3 && m.ticks < 2: Icon { kind: "check"; width: 14px; height: 14px; tint: Theme.bubble-meta; y: 2px; }
+            if m.status == 3 && m.ticks >= 2: Rectangle {
+                width: 20px;
+                Icon { kind: "check"; width: 14px; height: 14px; x: 0px; y: 2px; tint: m.ticks >= 3 ? #53bdeb : Theme.bubble-meta; }
+                Icon { kind: "check"; width: 14px; height: 14px; x: 6px; y: 2px; tint: m.ticks >= 3 ? #53bdeb : Theme.bubble-meta; }
+            }
         }
         if m.reaction != "": Rectangle {
             height: 22px;
