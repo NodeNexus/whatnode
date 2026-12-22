@@ -1058,6 +1058,13 @@ fn avatar_for(jid: &str) -> Option<Image> {
     img
 }
 
+/// `user@server` of an author address, without the device suffix (`user:5@lid` -> `user@lid`).
+fn person_address(jid: &str) -> Option<String> {
+    let (user, server) = jid.split_once('@')?;
+    let user = user.split(':').next()?;
+    (!user.is_empty() && !server.is_empty()).then(|| format!("{user}@{server}"))
+}
+
 fn initial_of(name: &str) -> String {
     name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "#".into())
 }
@@ -2070,6 +2077,8 @@ fn refresh(ui: &MainWindow) {
         let reacts = store::reactions_for(&sel).unwrap_or_default();
         let now = chrono::Local::now().timestamp();
         let mut prev_day = String::new();
+        let mut prev_author: Option<String> = None; // author of the previous incoming message (None after our own)
+        let group_chat = is_group(&sel);
         let new_msgs: Vec<MsgItem> = msgs
             .into_iter()
                 .map(|m| {
@@ -2095,7 +2104,17 @@ fn refresh(ui: &MainWindow) {
                         let own = r.path.as_deref().filter(|p| r.kind == "sticker" && std::path::Path::new(p).exists());
                         own.or(r.thumb.as_deref()).and_then(load_image_cached)
                     });
+                    // Group chats show the sender's picture beside the first message of each run.
+                    let author = (!m.mine).then(|| m.sender_jid.as_deref().map(user_of).unwrap_or_else(|| m.sender.clone()));
+                    let show_avatar = group_chat && author.is_some() && (prev_author != author || !day.is_empty());
+                    prev_author = author;
+                    let sender_name = contact_name(m.sender_jid.as_deref()).unwrap_or_else(|| m.sender.clone());
+                    let sender_av = if show_avatar { m.sender_jid.as_deref().and_then(person_address).and_then(|a| avatar_for(&a)) } else { None };
                     MsgItem {
+                        show_avatar,
+                        sender_initial: initial_of(&sender_name).into(),
+                        has_sender_avatar: sender_av.is_some(),
+                        sender_avatar: sender_av.unwrap_or_default(),
                         text: if m.deleted { "This message was deleted".into() } else { m.text.trim_end().into() },
                         mine: m.mine,
                         time: hhmm(m.ts).into(),
@@ -2318,6 +2337,14 @@ mod tests {
         assert_eq!(unhex("zz"), None);
         assert_eq!(unhex("abc"), None);
         assert!(!hex(&h1).contains("1234"));
+    }
+
+    #[test]
+    fn author_addresses_lose_their_device_suffix() {
+        assert_eq!(person_address("12345:7@lid").as_deref(), Some("12345@lid"));
+        assert_eq!(person_address("999@s.whatsapp.net").as_deref(), Some("999@s.whatsapp.net"));
+        assert_eq!(person_address("nodomain"), None);
+        assert_eq!(person_address("@lid"), None);
     }
 
     #[test]

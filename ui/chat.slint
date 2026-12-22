@@ -345,10 +345,18 @@ export component ChatPane inherits Rectangle {
                     group: root.is-group;
                     retry(t) => { root.retry(t); }
                     media-click(i) => { root.media-click(i); }
-                    width: min(self.preferred-width, parent.width * 0.68);
+                    width: min(self.preferred-width, (parent.width - (!m.mine && root.is-group ? 44px : 0px)) * 0.68);
                     height: self.preferred-height;
-                    x: m.mine ? parent.width - self.width - 20px : 20px;
+                    x: m.mine ? parent.width - self.width - 20px : (root.is-group ? 64px : 20px);
                     y: (m.day != "" ? 40px : 0px) + 3px;
+                }
+                if !m.mine && root.is-group && m.show-avatar: Avatar {
+                    x: 20px;
+                    y: bubble.y;
+                    size: 34px;
+                    src: m.sender-avatar;
+                    has: m.has-sender-avatar;
+                    initial: m.sender-initial;
                 }
                 TouchArea {
                     x: bubble.x;
