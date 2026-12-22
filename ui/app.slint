@@ -1,7 +1,7 @@
 import "../assets/GoogleSansFlex.ttf";
 import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { SearchItem, ChatItem, MsgItem } from "types.slint";
+import { SearchItem, ChatItem, MsgItem, MediaItem } from "types.slint";
 import { Logo } from "components.slint";
 import { NavRail, ChatListPanel, ArchivedPanel, StarredPanel } from "sidebar.slint";
 import { ChatPane } from "chat.slint";
@@ -10,7 +10,7 @@ import { SettingsList, SettingsDetail } from "settings.slint";
 import { SectionPanel, SectionDetail } from "placeholders.slint";
 import { NewChatDialog, NewGroupDialog, CallDialog, ForwardDialog, ConfirmDialog, MuteDialog } from "dialogs.slint";
 
-export { SearchItem, ChatItem, MsgItem } from "types.slint";
+export { SearchItem, ChatItem, MsgItem, MediaItem } from "types.slint";
 export { Theme } from "theme.slint";
 
 export component MainWindow inherits Window {
@@ -58,6 +58,10 @@ export component MainWindow inherits Window {
     in property <bool> selected-favorite: false;
     in property <bool> selected-unread: false;
     in property <[SearchItem]> starred-items;
+    in property <[MediaItem]> media-items;
+    callback load-media(string);
+    callback open-link(string);
+    callback block-or-leave(string, string);
     callback search(string);
     callback select(string);
     callback send(string);
@@ -295,6 +299,13 @@ export component MainWindow inherits Window {
                 initial: root.selected-initial;
                 is-group: root.selected-is-group;
                 page <=> root.info-page;
+                muted: root.selected-muted;
+                media-items: root.media-items;
+                mute-toggle => { if root.selected-muted { root.chat-action(root.selected-jid, "unmute"); } else { root.mute-jid = root.selected-jid; root.dialog = "mute"; } }
+                block-or-leave => { root.dialog = root.selected-is-group ? "confirm-leave" : "confirm-block"; }
+                load-media(t) => { root.load-media(t); }
+                media-click(i) => { root.media-click(i); }
+                open-link(u) => { root.open-link(u); }
                 close => { root.info-open = false; }
                 soon(t) => { root.show-notice(t); }
             }
@@ -335,6 +346,20 @@ export component MainWindow inherits Window {
             confirm-label: "Delete for everyone";
             dismiss => { root.dialog = ""; }
             confirm => { root.dialog = ""; root.delete-msg(root.delete-id, true); }
+        }
+        if root.dialog == "confirm-block": ConfirmDialog {
+            title: "Block " + root.selected-name + "?";
+            body: "Blocked contacts cannot send you messages or call you. You can unblock them from your phone.";
+            confirm-label: "Block";
+            dismiss => { root.dialog = ""; }
+            confirm => { root.dialog = ""; root.block-or-leave(root.selected-jid, "block"); }
+        }
+        if root.dialog == "confirm-leave": ConfirmDialog {
+            title: "Exit " + root.selected-name + "?";
+            body: "You will no longer receive messages from this group. You can only rejoin if an admin adds you again.";
+            confirm-label: "Exit group";
+            dismiss => { root.dialog = ""; }
+            confirm => { root.dialog = ""; root.block-or-leave(root.selected-jid, "leave"); }
         }
         if root.dialog == "call": CallDialog {
             kind: root.call-kind;

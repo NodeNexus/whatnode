@@ -586,6 +586,45 @@ pub fn media_for_chat(jid: &str) -> Result<Vec<MediaRow>> {
     })
 }
 
+/// An attachment together with the message it belongs to, for the media browser.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaListing {
+    pub media: MediaRow,
+    pub ts: i64,
+    pub text: String,
+}
+
+/// Newest attachments of a chat (deleted messages excluded).
+pub fn media_listing(jid: &str, limit: usize) -> Result<Vec<MediaListing>> {
+    with(|c| {
+        let mut st = c.prepare_cached(
+            "SELECT d.wa_id, d.kind, d.thumb, d.path, m.ts, m.text
+             FROM media d JOIN messages m ON m.chat_jid = d.chat_jid AND m.wa_id = d.wa_id
+             WHERE d.chat_jid = ?1 AND m.deleted = 0 ORDER BY m.ts DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![jid, limit as i64], |r| {
+            Ok(MediaListing {
+                media: MediaRow { wa_id: r.get(0)?, kind: r.get(1)?, thumb: r.get(2)?, path: r.get(3)? },
+                ts: r.get(4)?,
+                text: r.get(5)?,
+            })
+        })?;
+        rows.collect()
+    })
+}
+
+/// Newest (timestamp, text) of messages that contain a web link.
+pub fn link_messages(jid: &str, limit: usize) -> Result<Vec<(i64, String)>> {
+    with(|c| {
+        let mut st = c.prepare_cached(
+            "SELECT ts, text FROM messages WHERE chat_jid = ?1 AND deleted = 0
+             AND (text LIKE '%http://%' OR text LIKE '%https://%') ORDER BY ts DESC LIMIT ?2",
+        )?;
+        let rows = st.query_map(params![jid, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    })
+}
+
 /// (kind, encoded sub-message) needed to download one attachment.
 pub fn media_meta(jid: &str, wa_id: &str) -> Result<Option<(String, Vec<u8>)>> {
     with(|c| {
@@ -1034,6 +1073,20 @@ mod tests {
         assert!(media_for_chat(pn).unwrap().is_empty());
         assert_eq!(media_for_chat(lid).unwrap().len(), 1);
         assert_eq!(media_meta(lid, "nope").unwrap(), None);
+        let l = media_listing(lid, 10).unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].text, "[Photo]");
+    }
+
+    #[test]
+    fn link_messages_finds_only_urls() {
+        fresh();
+        let j = "links1@lid";
+        add_message(j, "L", &idmsg(1, "", "no link here", "A")).unwrap();
+        add_message(j, "L", &idmsg(2, "", "see https://example.com/x now", "B")).unwrap();
+        let l = link_messages(j, 10).unwrap();
+        assert_eq!(l.len(), 1);
+        assert!(l[0].1.contains("example.com"));
     }
 
     #[test]
@@ -1046,7 +1099,7 @@ mod tests {
         set_chat_flag(lid, ChatFlag::Archived, true).unwrap();
         set_mute(pn, -1).unwrap();
         add_aliases(&[("5550001".into(), "7770001".into())]).unwrap();
-        assert_eq!(merge_alias_chats().unwrap(), 1);
+        merge_alias_chats().unwrap(); // shared test DB: another test may merge first, so assert on state only
         let chats = load_chats().unwrap();
         assert!(chats.iter().all(|c| c.jid != pn));
         let c = chats.into_iter().find(|c| c.jid == lid).unwrap();

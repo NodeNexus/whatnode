@@ -225,6 +225,10 @@ fn media_click(w: &slint::Weak<MainWindow>, jid: &str, id: &str) {
             }
             if let Some(ui) = w3.upgrade() {
                 refresh(&ui);
+                let tab = MEDIA_TAB.with(|t| t.borrow().clone());
+                if !tab.is_empty() {
+                    refresh_media_list(&ui, &tab);
+                }
             }
         });
     });
@@ -1254,6 +1258,90 @@ fn refresh_starred(ui: &MainWindow) {
     ui.set_starred_items(ModelRc::new(VecModel::from(items)));
 }
 
+thread_local! {
+    /// Tab ("media", "links", "docs") currently shown in the info panel's media browser.
+    static MEDIA_TAB: RefCell<String> = RefCell::new(String::new());
+}
+
+/// First http(s) URL inside a text, trimmed of trailing punctuation.
+fn first_url(text: &str) -> Option<String> {
+    let start = text.find("https://").or_else(|| text.find("http://"))?;
+    let url: String = text[start..].chars().take_while(|c| !c.is_whitespace() && !matches!(c, '<' | '>' | '"' | '\'')).collect();
+    let url = url.trim_end_matches(|c: char| matches!(c, '.' | ',' | ')' | ';' | '!' | '?')).to_string();
+    (url.len() > "https://".len()).then_some(url)
+}
+
+/// Fill the info panel's browser for one tab of the selected chat.
+fn refresh_media_list(ui: &MainWindow, tab: &str) {
+    MEDIA_TAB.with(|t| *t.borrow_mut() = tab.to_string());
+    let jid = ui.get_selected_jid().to_string();
+    let items: Vec<MediaItem> = if tab == "links" {
+        store::link_messages(&jid, 200)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(ts, text)| {
+                let url = first_url(&text)?;
+                Some(MediaItem { id: url.clone().into(), kind: "link".into(), label: url.into(), time: format!("{} {}", day_label(ts), hhmm(ts)).into(), thumb: Default::default(), has_thumb: false, state: 0 })
+            })
+            .collect()
+    } else {
+        let want_media = tab == "media";
+        store::media_listing(&jid, 500)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| matches!(l.media.kind.as_str(), "photo" | "video" | "sticker") == want_media)
+            .map(|l| {
+                let downloaded = l.media.path.as_deref().is_some_and(|p| std::path::Path::new(p).exists());
+                let downloading = DOWNLOADING.with(|d| d.borrow().contains(&(jid.clone(), l.media.wa_id.clone())));
+                let thumb = l.media.thumb.as_deref().and_then(|p| Image::load_from_path(std::path::Path::new(p)).ok());
+                MediaItem {
+                    id: l.media.wa_id.into(),
+                    kind: l.media.kind.into(),
+                    label: l.text.trim().into(),
+                    time: format!("{} {}", day_label(l.ts), hhmm(l.ts)).into(),
+                    has_thumb: thumb.is_some(),
+                    thumb: thumb.unwrap_or_default(),
+                    state: if downloaded { 2 } else if downloading { 3 } else { 1 },
+                }
+            })
+            .collect()
+    };
+    ui.set_media_items(ModelRc::new(VecModel::from(items)));
+}
+
+/// Open a link from a message in the default browser (http/https only).
+fn open_link(url: &str) {
+    if first_url(url).as_deref() == Some(url) {
+        let _ = std::process::Command::new("explorer").arg(url).spawn();
+    }
+}
+
+/// Block a contact or leave a group (confirmed by the user in the UI). Nothing changes locally; the
+/// conversation and its history stay.
+fn start_block_or_leave(w: &slint::Weak<MainWindow>, jid: &str, action: &str) {
+    let Some(client) = current_client() else { return show_toast(w, "Not connected - nothing changed".into()) };
+    let jid = canon_jid(jid);
+    let (label, leave): (&'static str, bool) = match action {
+        "block" => ("Block", false),
+        "leave" => ("Exit group", true),
+        _ => return,
+    };
+    let jid2 = jid.clone();
+    let wk = w.clone();
+    run_op(
+        w,
+        label,
+        async move {
+            let target: Jid = jid2.parse().map_err(|e| format!("bad chat id: {e}"))?;
+            let work = async {
+                if leave { client.groups().leave(target).await.map_err(|e| e.to_string()) } else { client.blocking().block(&target).await.map_err(|e| e.to_string()) }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), work).await.map_err(|_| "timed out".to_string())?
+        },
+        move || show_toast(&wk, if leave { "You left the group".into() } else { "Contact blocked".into() }),
+    );
+}
+
 /// Star or unstar a message; syncs to the account's other devices through app state.
 fn start_star(w: &slint::Weak<MainWindow>, jid: &str, id: &str, on: bool) {
     let Some(client) = current_client() else { return show_toast(w, "Star failed: not connected".into()) };
@@ -2084,6 +2172,16 @@ fn main() {
     }
     {
         let w = weak.clone();
+        ui.on_load_media(move |tab| {
+            let Some(ui) = w.upgrade() else { return };
+            refresh_media_list(&ui, &tab);
+        });
+        ui.on_open_link(|u| open_link(&u));
+        let w = weak.clone();
+        ui.on_block_or_leave(move |jid, action| start_block_or_leave(&w, &jid, &action));
+    }
+    {
+        let w = weak.clone();
         ui.on_media_click(move |id| {
             let Some(ui) = w.upgrade() else { return };
             let jid = ui.get_selected_jid().to_string();
@@ -2520,3 +2618,23 @@ fn main() {
 // silence unused warnings for trait imports on some feature sets
 #[allow(dead_code)]
 fn _unused(_: SharedString, _: Rc<()>, m: &dyn Model<Data = ()>) { let _ = m; }
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    #[test]
+    fn first_url_is_extracted_and_trimmed() {
+        assert_eq!(first_url("see https://example.com/a?b=1, ok").as_deref(), Some("https://example.com/a?b=1"));
+        assert_eq!(first_url("(http://x.org/p).").as_deref(), Some("http://x.org/p"));
+        assert_eq!(first_url("no link"), None);
+        assert_eq!(first_url("https://"), None);
+    }
+
+    #[test]
+    fn only_plain_urls_are_opened() {
+        // open_link must ignore anything that is not exactly one http(s) URL
+        assert_eq!(first_url("file:///C:/Windows/notepad.exe"), None);
+        assert_ne!(first_url("https://a.com extra").as_deref(), Some("https://a.com extra"));
+    }
+}

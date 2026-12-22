@@ -47,3 +47,14 @@ export struct MsgItem {
     my-reaction: string,
     can-forward: bool,
 }
+
+// One row of the media / links / docs browser. For links `id` is the URL.
+export struct MediaItem {
+    id: string,
+    kind: string,
+    label: string,
+    time: string,
+    thumb: image,
+    has-thumb: bool,
+    state: int,
+}
