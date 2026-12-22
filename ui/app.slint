@@ -8,7 +8,7 @@ import { ChatPane } from "chat.slint";
 import { InfoPanel } from "info.slint";
 import { SettingsList, SettingsDetail } from "settings.slint";
 import { SectionPanel, SectionDetail } from "placeholders.slint";
-import { NewChatDialog, NewGroupDialog, CallDialog, ForwardDialog, ConfirmDialog, MuteDialog } from "dialogs.slint";
+import { NewChatDialog, NewGroupDialog, SetCodeDialog, CallDialog, ForwardDialog, ConfirmDialog, MuteDialog } from "dialogs.slint";
 
 export { SearchItem, ChatItem, MsgItem, MediaItem } from "types.slint";
 export { Theme } from "theme.slint";
@@ -72,6 +72,10 @@ export component MainWindow inherits Window {
     callback retry(string);
     callback media-click(string);
     callback load-older();
+    in property <bool> lock-code-set: false;
+    callback check-code(string) -> bool;
+    callback set-code(string);
+    callback relock();
     in property <bool> older-exhausted: false;
     callback attach(string, string);
     callback react(string, string);
@@ -93,6 +97,9 @@ export component MainWindow inherits Window {
     property <string> forward-id: "";
     property <string> mute-jid: "";
     property <string> delete-id: "";
+    property <bool> locked-unlocked: false;
+    property <string> pending-lock: "";
+    property <bool> open-locked-after: false;
 
     property <bool> narrow: root.width < 760px;
     property <length> list-w: root.narrow ? root.width - Theme.rail-w : min(max(300px, root.width * 0.32), 400px);
@@ -106,6 +113,27 @@ export component MainWindow inherits Window {
         Theme.dark = d;
         Palette.color-scheme = d ? ColorScheme.dark : ColorScheme.light;
         root.theme-changed(d);
+    }
+
+    // Locking needs a secret code first, so the chat can later be revealed (and only then) by typing it.
+    function do-action(j: string, a: string) {
+        if a == "lock" && !root.lock-code-set {
+            root.pending-lock = j;
+            root.dialog = "set-code";
+        } else {
+            root.chat-action(j, a);
+        }
+    }
+
+    function leave-locked() {
+        root.list-sub = "";
+        root.locked-unlocked = false;
+        if root.selected-locked {
+            root.selected-jid = "";
+            root.info-open = false;
+            root.chat-open = false;
+            root.relock();
+        }
     }
 
     function open-chat(jid: string) {
@@ -199,15 +227,26 @@ export component MainWindow inherits Window {
                 menu <=> root.list-menu;
                 select(j) => { root.open-chat(j); }
                 info(j) => { root.info-open = true; root.info-page = "contact"; }
-                search(q) => { root.search(q); }
+                search(q) => {
+                    // The secret code typed into the search box reveals the locked chats (and is never searched for).
+                    if q.character-count >= 4 && root.lock-code-set && root.check-code(q) {
+                        root.locked-unlocked = true;
+                        root.list-sub = "locked";
+                        root.search-text = "";
+                        root.search("");
+                    } else {
+                        root.search(q);
+                    }
+                }
                 new-chat => { root.dialog = "new-chat"; }
                 new-group => { root.dialog = "new-group"; }
                 archived => { root.list-sub = "archived"; }
-                locked => { root.list-sub = "locked"; }
+                locked => { root.open-locked-after = true; root.dialog = "set-code"; }
                 starred => { root.list-sub = "starred"; root.load-starred(); }
                 archived-count: root.archived-chats.length;
                 locked-count: root.locked-chats.length;
-                chat-action(j, a) => { root.chat-action(j, a); }
+                lock-code-set: root.lock-code-set;
+                chat-action(j, a) => { root.do-action(j, a); }
                 ask-mute(j) => { root.mute-jid = j; root.dialog = "mute"; }
             }
             if root.nav == "chats" && root.list-sub == "archived": ArchivedPanel {
@@ -225,7 +264,9 @@ export component MainWindow inherits Window {
                 empty-icon: "lock";
                 empty-title: "No locked chats";
                 empty-body: "Chats you lock (here or on your phone) are hidden from the main list and from search, and are kept here.";
-                back => { root.list-sub = ""; }
+                extra-label: "Change code";
+                extra => { root.dialog = "set-code"; }
+                back => { root.leave-locked(); }
                 select(j) => { root.open-chat(j); }
                 unarchive(j) => { root.chat-action(j, "unlock"); }
             }
@@ -296,7 +337,7 @@ export component MainWindow inherits Window {
                 chat-locked: root.selected-locked;
                 chat-favorite: root.selected-favorite;
                 chat-unread: root.selected-unread;
-                chat-action(a) => { root.chat-action(root.selected-jid, a); }
+                chat-action(a) => { root.do-action(root.selected-jid, a); }
                 ask-mute => { root.mute-jid = root.selected-jid; root.dialog = "mute"; }
                 forward(i) => { root.forward-id = i; root.dialog = "forward"; }
                 back => { root.chat-open = false; }
@@ -365,6 +406,15 @@ export component MainWindow inherits Window {
         if root.dialog == "new-group": NewGroupDialog {
             dismiss => { root.dialog = ""; }
             back => { root.dialog = "new-chat"; }
+        }
+        if root.dialog == "set-code": SetCodeDialog {
+            dismiss => { root.dialog = ""; root.pending-lock = ""; root.open-locked-after = false; }
+            save(c) => {
+                root.set-code(c);
+                root.dialog = "";
+                if root.pending-lock != "" { root.chat-action(root.pending-lock, "lock"); root.pending-lock = ""; }
+                if root.open-locked-after { root.open-locked-after = false; root.locked-unlocked = true; root.list-sub = "locked"; }
+            }
         }
         if root.dialog == "mute": MuteDialog {
             dismiss => { root.dialog = ""; }

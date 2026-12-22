@@ -92,6 +92,7 @@ export component ChatListPanel inherits Rectangle {
     callback ask-mute(string);
     in property <int> archived-count: 0;
     in property <int> locked-count: 0;
+    in property <bool> lock-code-set: false;
 
     in-out property <string> menu: "";       // "", "main", "row"
     property <ChatItem> ctx-chat;
@@ -189,19 +190,6 @@ export component ChatListPanel inherits Rectangle {
             }
             arch := TouchArea { clicked => { root.archived(); } }
         }
-        if root.search-text == "" && root.filter == "all" && root.locked-count > 0: Rectangle {
-            height: 52px;
-            background: lck.has-hover ? Theme.hover : transparent;
-            HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 20px;
-                spacing: 24px;
-                Icon { kind: "lock"; width: 22px; height: 22px; tint: Theme.accent-text; y: (parent.height - self.height) / 2; }
-                Text { text: "Locked chats"; color: Theme.text; font-size: 15px; vertical-alignment: center; horizontal-stretch: 1; }
-                Text { text: root.locked-count; color: Theme.text2; font-size: 13px; vertical-alignment: center; }
-            }
-            lck := TouchArea { clicked => { root.locked(); } }
-        }
         if root.search-text == "": ListView {
             for c in root.chats: Rectangle {
                 height: root.show(c, root.filter) ? Theme.row-h : 0px;
@@ -273,14 +261,14 @@ export component ChatListPanel inherits Rectangle {
         x: parent.width - 230px - 12px;
         y: 60px;
         width: 230px;
-        height: 5 * 40px + 12px;
+        height: (4 + (!root.lock-code-set && root.locked-count > 0 ? 1 : 0)) * 40px + 12px;
         VerticalLayout {
             padding-top: 6px;
             padding-bottom: 6px;
             MenuItem { label: "New group"; icon: "people"; clicked => { root.menu = ""; root.new-group(); } }
             MenuItem { label: "Starred messages"; icon: "star"; clicked => { root.menu = ""; root.starred(); } }
             MenuItem { label: "Archived chats"; icon: "archive"; clicked => { root.menu = ""; root.archived(); } }
-            MenuItem { label: "Locked chats"; icon: "lock"; clicked => { root.menu = ""; root.locked(); } }
+            if !root.lock-code-set && root.locked-count > 0: MenuItem { label: "Set up locked chats"; icon: "lock"; clicked => { root.menu = ""; root.locked(); } }
             MenuItem { label: "Select chats"; icon: "check"; enabled: false; hint: "soon"; }
         }
     }
@@ -324,11 +312,19 @@ export component ArchivedPanel inherits Rectangle {
     in property <string> empty-title: "No archived chats";
     in property <string> empty-body: "Archive a chat from its right-click menu and it will be kept here.";
     in property <string> empty-icon: "archive";
+    in property <string> extra-label: "";
+    callback extra();
     property <string> menu-jid: "";
     property <length> menu-y: 0px;
     background: Theme.panel-bg;
     VerticalLayout {
         ScreenHeader { title: root.title; lead-clicked => { root.back(); } }
+        if root.extra-label != "": Rectangle {
+            height: 48px;
+            background: xta.has-hover ? Theme.hover : transparent;
+            Text { x: 20px; text: root.extra-label; color: Theme.accent-text; font-size: 14px; vertical-alignment: center; }
+            xta := TouchArea { clicked => { root.extra(); } }
+        }
         if root.chats.length == 0: EmptyState {
             icon: root.empty-icon;
             title: root.empty-title;

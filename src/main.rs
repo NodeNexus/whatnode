@@ -691,6 +691,66 @@ fn select_chat(jid: &str) {
     });
 }
 
+fn lock_code_path() -> std::path::PathBuf {
+    data_dir().join("lockcode")
+}
+
+/// Slow, salted hash of the locked-chats code (a few thousand rounds of SHA-256).
+fn hash_lock_code(salt: &[u8], code: &str) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut d = Sha256::new().chain_update(salt).chain_update(code.as_bytes()).finalize();
+    for _ in 0..20_000 {
+        d = Sha256::new().chain_update(d).chain_update(salt).finalize();
+    }
+    d.to_vec()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    (s.len() % 2 == 0).then(|| ())?;
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+fn lock_code_is_set() -> bool {
+    lock_code_path().exists()
+}
+
+/// Save the code (only its salted hash is written). The salt comes from the OS-seeded hasher.
+fn set_lock_code(code: &str) -> std::io::Result<()> {
+    use std::hash::{BuildHasher, Hasher};
+    let mut salt = Vec::new();
+    for _ in 0..2 {
+        salt.extend_from_slice(&std::collections::hash_map::RandomState::new().build_hasher().finish().to_le_bytes());
+    }
+    std::fs::write(lock_code_path(), format!("{}:{}", hex(&salt), hex(&hash_lock_code(&salt, code))))
+}
+
+fn verify_lock_code(code: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(lock_code_path()) else { return false };
+    let Some((salt, want)) = text.trim().split_once(':') else { return false };
+    let (Some(salt), Some(want)) = (unhex(salt), unhex(want)) else { return false };
+    let got = hash_lock_code(&salt, code);
+    got.len() == want.len() && got.iter().zip(&want).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0 // constant time
+}
+
+/// Leaving the locked chats: close the open chat if it is a locked one.
+fn relock(w: &slint::Weak<MainWindow>) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let locked_open = s.selected.as_deref().is_some_and(|j| s.chats.iter().any(|c| c.jid == j && c.locked));
+        if locked_open {
+            s.selected = None;
+        }
+    });
+    if let Some(ui) = w.upgrade() {
+        ui.set_selected_jid("".into());
+        refresh(&ui);
+    }
+}
+
 /// Scrolled to the top of the open chat: show the next page of older messages (if there is one).
 fn load_older(w: &slint::Weak<MainWindow>) {
     let found = STATE.with(|s| {
@@ -2249,6 +2309,18 @@ mod tests {
     }
 
     #[test]
+    fn lock_code_is_hashed_salted_and_verified() {
+        let h1 = hash_lock_code(b"saltA", "1234");
+        assert_eq!(h1, hash_lock_code(b"saltA", "1234"));
+        assert_ne!(h1, hash_lock_code(b"saltB", "1234"), "salt changes the hash");
+        assert_ne!(h1, hash_lock_code(b"saltA", "1235"));
+        assert_eq!(unhex(&hex(&h1)), Some(h1.clone()));
+        assert_eq!(unhex("zz"), None);
+        assert_eq!(unhex("abc"), None);
+        assert!(!hex(&h1).contains("1234"));
+    }
+
+    #[test]
     fn file_extensions_are_derived_safely() {
         assert_eq!(ext_for(Some("image/jpeg"), None), "jpg");
         assert_eq!(ext_for(Some("application/pdf; x=y"), None), "pdf");
@@ -2592,6 +2664,19 @@ fn main() {
     {
         let w = weak.clone();
         ui.on_load_older(move || load_older(&w));
+        ui.set_lock_code_set(lock_code_is_set());
+        ui.on_check_code(|c| verify_lock_code(&c));
+        let w2 = weak.clone();
+        ui.on_set_code(move |c| match set_lock_code(&c) {
+            Ok(()) => {
+                if let Some(ui) = w2.upgrade() {
+                    ui.set_lock_code_set(true);
+                }
+            }
+            Err(e) => show_toast(&w2, format!("Could not save the code: {e}")),
+        });
+        let w3 = weak.clone();
+        ui.on_relock(move || relock(&w3));
     }
     {
         let w = weak.clone();

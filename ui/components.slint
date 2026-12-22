@@ -61,6 +61,7 @@ export component TextField inherits Rectangle {
     in property <string> icon: "";
     in-out property <string> text <=> ti.text;
     in property <length> radius: Theme.radius;
+    in property <bool> password: false;
     callback edited(string);
     callback accepted(string);
     height: 36px;
@@ -80,6 +81,7 @@ export component TextField inherits Rectangle {
                 color: Theme.text;
                 font-size: 14px;
                 single-line: true;
+                input-type: root.password ? InputType.password : InputType.text;
                 selection-background-color: Theme.accent;
                 selection-foreground-color: Theme.text-on-accent;
                 edited => { root.edited(self.text); }

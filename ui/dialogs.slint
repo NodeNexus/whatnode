@@ -224,3 +224,50 @@ export component CallDialog inherits Modal {
         }
     }
 }
+
+// Create (or change) the secret code that reveals the locked chats.
+export component SetCodeDialog inherits Modal {
+    callback save(string);
+    property <string> error: "";
+    title: "Locked chats code";
+    card-h: 330px;
+    Rectangle {
+        VerticalLayout {
+            padding: 20px;
+            padding-top: 0px;
+            spacing: 12px;
+            Text { text: "Locked chats stay hidden. To show them, type this code into the chat list search box. It is kept only on this PC."; color: Theme.text2; font-size: 13px; wrap: word-wrap; }
+            c1 := TextField { password: true; placeholder: "Code (at least 4 characters)"; }
+            c2 := TextField { password: true; placeholder: "Repeat the code"; accepted(t) => { root.try-save(); } }
+            Text { text: root.error; color: Theme.danger; font-size: 12px; height: self.text == "" ? 0px : 16px; }
+            Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 12px;
+                Rectangle {
+                    width: 90px; height: 38px; border-radius: 19px;
+                    background: cancel-ta.has-hover ? Theme.hover : transparent;
+                    border-width: 1px; border-color: Theme.divider;
+                    Text { text: "Cancel"; color: Theme.text; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                    cancel-ta := TouchArea { clicked => { root.dismiss(); } }
+                }
+                Rectangle {
+                    width: 90px; height: 38px; border-radius: 19px;
+                    background: Theme.accent;
+                    Text { text: "Save"; color: Theme.text-on-accent; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { root.try-save(); } }
+                }
+            }
+        }
+    }
+    function try-save() {
+        if c1.text.character-count < 4 {
+            root.error = "The code needs at least 4 characters.";
+        } else if c1.text != c2.text {
+            root.error = "The two codes are not the same.";
+        } else {
+            root.error = "";
+            root.save(c1.text);
+        }
+    }
+}
