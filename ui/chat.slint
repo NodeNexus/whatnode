@@ -239,6 +239,8 @@ export component ChatPane inherits Rectangle {
     callback soon(string);
     callback attach(string);
 
+    property <bool> stick: true;
+    changed jid => { root.stick = true; }
     property <bool> searching: false;
     property <bool> menu: false;
     property <[string]> quick-reactions: ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -301,7 +303,9 @@ export component ChatPane inherits Rectangle {
             toast-text := Text { x: 12px; y: 8px; width: parent.width - 24px; text: root.toast; color: #ffffff; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; }
         }
         ListView {
-            changed content-height => { self.content-y = min(0px, self.visible-height - self.content-height); }
+            // Follow the newest message only while the reader is at the bottom; scrolling up to read stays put.
+            changed content-height => { if root.stick { self.content-y = min(0px, self.visible-height - self.content-height); } }
+            changed content-y => { root.stick = self.content-y >= min(0px, self.visible-height - self.content-height) - 30px; }
             for m in root.messages: Rectangle {
                 height: (m.day != "" ? 40px : 0px) + bubble.preferred-height + 6px;
                 if m.day != "": Rectangle {

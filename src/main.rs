@@ -1787,7 +1787,55 @@ fn qr_pixels(code: &str) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
 }
 
 /// Rebuild the chat-list and message models from `STATE`.
+/// The list models live for the whole run and are updated row by row. Handing the UI a brand-new
+/// model on every refresh makes a list jump back to the top (losing the scroll position).
+struct Models {
+    chats: Rc<VecModel<ChatItem>>,
+    archived: Rc<VecModel<ChatItem>>,
+    locked: Rc<VecModel<ChatItem>>,
+    messages: Rc<VecModel<MsgItem>>,
+}
+
+thread_local! {
+    static MODELS: Models = Models {
+        chats: Rc::new(VecModel::default()),
+        archived: Rc::new(VecModel::default()),
+        locked: Rc::new(VecModel::default()),
+        messages: Rc::new(VecModel::default()),
+    };
+    static MODELS_ATTACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn attach_models(ui: &MainWindow) {
+    if MODELS_ATTACHED.with(|a| a.replace(true)) {
+        return;
+    }
+    MODELS.with(|m| {
+        ui.set_chats(ModelRc::from(m.chats.clone()));
+        ui.set_archived_chats(ModelRc::from(m.archived.clone()));
+        ui.set_locked_chats(ModelRc::from(m.locked.clone()));
+        ui.set_messages(ModelRc::from(m.messages.clone()));
+    });
+}
+
+/// Make `model` hold exactly `new`, touching only the rows that differ.
+fn put_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, new: Vec<T>) {
+    while model.row_count() > new.len() {
+        model.remove(model.row_count() - 1);
+    }
+    for (i, item) in new.into_iter().enumerate() {
+        if i < model.row_count() {
+            if model.row_data(i).as_ref() != Some(&item) {
+                model.set_row_data(i, item);
+            }
+        } else {
+            model.push(item);
+        }
+    }
+}
+
 fn refresh(ui: &MainWindow) {
+    attach_models(ui);
     STATE.with(|s| {
         let s = s.borrow();
         let now_ms = chrono::Local::now().timestamp_millis();
@@ -1829,10 +1877,13 @@ fn refresh(ui: &MainWindow) {
         let items: Vec<ChatItem> = order.iter().filter(|c| !c.archived && !c.locked).map(make_item).collect();
         let archived: Vec<ChatItem> = order.iter().filter(|c| c.archived && !c.locked).map(make_item).collect();
         let locked: Vec<ChatItem> = order.iter().filter(|c| c.locked).map(make_item).collect();
-        ui.set_archived_chats(ModelRc::new(VecModel::from(archived)));
-        ui.set_locked_chats(ModelRc::new(VecModel::from(locked)));
+        attach_models(ui);
+        MODELS.with(|m| {
+            put_rows(&m.archived, archived);
+            put_rows(&m.locked, locked);
+        });
         ui.set_total_unread(s.chats.iter().filter(|c| !c.archived && !c.locked && !is_muted(c)).map(|c| c.unread.max(c.marked_unread as i32)).sum::<i32>());
-        ui.set_chats(ModelRc::new(VecModel::from(items)));
+        MODELS.with(|m| put_rows(&m.chats, items));
         if let Some(c) = s.selected.as_deref().and_then(|j| s.chats.iter().find(|c| c.jid == j)) {
             ui.set_selected_pinned(c.pinned);
             ui.set_selected_muted(is_muted(c));
@@ -1864,8 +1915,8 @@ fn refresh(ui: &MainWindow) {
         let reacts = store::reactions_for(&sel).unwrap_or_default();
         let now = chrono::Local::now().timestamp();
         let mut prev_day = String::new();
-        ui.set_messages(ModelRc::new(VecModel::from(
-            msgs.into_iter()
+        let new_msgs: Vec<MsgItem> = msgs
+            .into_iter()
                 .map(|m| {
                     let mut status = if m.mine { 3 } else { 0 };
                     if m.mine {
@@ -1913,8 +1964,8 @@ fn refresh(ui: &MainWindow) {
                         can_forward: m.id.is_some() && !m.deleted && !is_media_placeholder(&m.text) && status != 1 && status != 2,
                     }
                 })
-                .collect::<Vec<_>>(),
-        )));
+                .collect();
+        MODELS.with(|m| put_rows(&m.messages, new_msgs));
     });
 }
 
