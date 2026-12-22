@@ -45,6 +45,8 @@ struct MediaRec {
 
 /// Largest attachment downloaded automatically on click.
 const MAX_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
+/// Stickers are fetched without asking; never more than this many downloads at once.
+const MAX_AUTO_DOWNLOADS: usize = 6;
 
 fn safe_name(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
@@ -171,6 +173,37 @@ fn open_or_reveal(path: &str) {
 }
 
 thread_local! {
+    static UI_WEAK: RefCell<Option<slint::Weak<MainWindow>>> = const { RefCell::new(None) };
+    /// Decoded images by file path, so a refresh does not decode the same sticker/preview again.
+    static IMG_CACHE: RefCell<std::collections::HashMap<String, Option<Image>>> = RefCell::new(Default::default());
+}
+
+fn load_image_cached(path: &str) -> Option<Image> {
+    if let Some(hit) = IMG_CACHE.with(|c| c.borrow().get(path).cloned()) {
+        return hit;
+    }
+    let img = Image::load_from_path(std::path::Path::new(path)).ok();
+    IMG_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= 200 {
+            c.clear();
+        }
+        c.insert(path.to_string(), img.clone());
+    });
+    img
+}
+
+/// Stickers are small and shown inline, so they download by themselves (newest first, a few at a time).
+fn auto_download_stickers(jid: &str, msgs: &[Msg]) {
+    let Some(w) = UI_WEAK.with(|u| u.borrow().clone()) else { return };
+    for m in msgs.iter().rev().filter(|m| m.media.as_ref().is_some_and(|r| r.kind == "sticker" && r.path.is_none())).take(30) {
+        if let Some(id) = &m.id {
+            start_media_download(&w, jid, id, false, true);
+        }
+    }
+}
+
+thread_local! {
     static DOWNLOADING: RefCell<std::collections::HashSet<(String, String)>> = RefCell::new(Default::default());
 }
 
@@ -181,18 +214,40 @@ fn media_click(w: &slint::Weak<MainWindow>, jid: &str, id: &str) {
     if let Some(p) = row.path.as_deref().filter(|p| std::path::Path::new(p).exists()) {
         return open_or_reveal(p);
     }
+    start_media_download(w, jid, id, true, false);
+}
+
+/// Download one attachment in the background. `open_after`: open it when done (a click). `quiet`: no
+/// toasts and no refresh when it starts (automatic downloads such as stickers).
+fn start_media_download(w: &slint::Weak<MainWindow>, jid: &str, id: &str, open_after: bool, quiet: bool) {
     let key = (jid.to_string(), id.to_string());
-    if DOWNLOADING.with(|d| d.borrow().contains(&key)) {
+    let busy = DOWNLOADING.with(|d| {
+        let d = d.borrow();
+        d.contains(&key) || (quiet && d.len() >= MAX_AUTO_DOWNLOADS)
+    });
+    if busy {
         return;
     }
-    let Some(client) = current_client() else { return show_toast(w, "Download failed: not connected".into()) };
+    let Some(client) = current_client() else {
+        if !quiet {
+            show_toast(w, "Download failed: not connected".into());
+        }
+        return;
+    };
     let (kind, meta) = match store::media_meta(jid, id) {
         Ok(Some(v)) => v,
-        _ => return show_toast(w, "Download failed: attachment details are not stored".into()),
+        _ => {
+            if !quiet {
+                show_toast(w, "Download failed: attachment details are not stored".into());
+            }
+            return;
+        }
     };
     DOWNLOADING.with(|d| d.borrow_mut().insert(key.clone()));
-    if let Some(ui) = w.upgrade() {
-        refresh(&ui);
+    if !quiet {
+        if let Some(ui) = w.upgrade() {
+            refresh(&ui);
+        }
     }
     let (jid2, id2) = (jid.to_string(), id.to_string());
     let (jid3, id3) = (jid.to_string(), id.to_string());
@@ -216,11 +271,15 @@ fn media_click(w: &slint::Weak<MainWindow>, jid: &str, id: &str) {
                         log_line(&format!("db: set_media_path failed: {e}"));
                     }
                     reload_all();
-                    open_or_reveal(&path);
+                    if open_after {
+                        open_or_reveal(&path);
+                    }
                 }
                 Err(e) => {
                     log_line(&format!("Download media: FAILED: {e}"));
-                    show_toast(&w3, format!("Download failed: {e}"));
+                    if !quiet {
+                        show_toast(&w3, format!("Download failed: {e}"));
+                    }
                 }
             }
             if let Some(ui) = w3.upgrade() {
@@ -615,6 +674,7 @@ fn select_chat(jid: &str) {
                 attach_media(jid, &mut c.msgs);
                 c.loaded = true;
             }
+            auto_download_stickers(jid, &c.msgs);
             if c.unread != 0 {
                 let ids = unread_receipt_targets(&c.msgs, c.unread as usize);
                 send_read_receipts(jid, ids);
@@ -1457,7 +1517,7 @@ fn refresh_media_list(ui: &MainWindow, tab: &str) {
             .map(|l| {
                 let downloaded = l.media.path.as_deref().is_some_and(|p| std::path::Path::new(p).exists());
                 let downloading = DOWNLOADING.with(|d| d.borrow().contains(&(jid.clone(), l.media.wa_id.clone())));
-                let thumb = l.media.thumb.as_deref().and_then(|p| Image::load_from_path(std::path::Path::new(p)).ok());
+                let thumb = l.media.thumb.as_deref().and_then(load_image_cached);
                 MediaItem {
                     id: l.media.wa_id.into(),
                     kind: l.media.kind.into(),
@@ -1935,6 +1995,11 @@ fn refresh(ui: &MainWindow) {
                         && status == 3
                         && !is_media_placeholder(&m.text)
                         && now - m.ts < EDIT_WINDOW_SECS;
+                    // Preview image: a downloaded sticker is shown as is; other attachments show their small thumbnail.
+                    let shown: Option<Image> = m.media.as_ref().and_then(|r| {
+                        let own = r.path.as_deref().filter(|p| r.kind == "sticker" && std::path::Path::new(p).exists());
+                        own.or(r.thumb.as_deref()).and_then(load_image_cached)
+                    });
                     MsgItem {
                         text: if m.deleted { "This message was deleted".into() } else { m.text.trim_end().into() },
                         mine: m.mine,
@@ -1952,8 +2017,8 @@ fn refresh(ui: &MainWindow) {
                             Some(_) if m.id.as_ref().is_some_and(|id| DOWNLOADING.with(|d| d.borrow().contains(&(sel.clone(), id.clone())))) => 3,
                             Some(_) => 1,
                         },
-                        thumb: m.media.as_ref().and_then(|r| r.thumb.as_deref()).and_then(|p| Image::load_from_path(std::path::Path::new(p)).ok()).unwrap_or_default(),
-                        has_thumb: m.media.as_ref().and_then(|r| r.thumb.as_ref()).is_some(),
+                        thumb: shown.clone().unwrap_or_default(),
+                        has_thumb: shown.is_some(),
                         id: m.id.clone().unwrap_or_default().into(),
                         starred: m.starred,
                         edited: m.edited,
@@ -2000,6 +2065,9 @@ fn push_message(chat_jid: String, name: String, msg: Msg) {
     // shown twice or counted as another unread message.
     if !persist(&chat_jid, &name, &msg) {
         return;
+    }
+    if msg.media.as_ref().is_some_and(|r| r.kind == "sticker") {
+        auto_download_stickers(&chat_jid, std::slice::from_ref(&msg));
     }
     let unread = STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -2126,6 +2194,23 @@ mod tests {
         voice.audio_message = Some(a).into();
         assert_eq!(media_record(&voice, "V1").unwrap().kind, "voice");
         assert!(media_record(&wa::Message::text("hi"), "T1").is_none());
+    }
+
+    #[test]
+    fn webp_stickers_can_be_decoded_and_are_cached() {
+        // smallest valid lossless WebP (1x1)
+        let webp: [u8; 34] = [
+            0x52, 0x49, 0x46, 0x46, 0x1a, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x0d, 0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x00,
+            0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0x00,
+        ];
+        let p = std::env::temp_dir().join(format!("whatnode_sticker_test_{}.webp", std::process::id()));
+        std::fs::write(&p, webp).unwrap();
+        let path = p.to_string_lossy().into_owned();
+        let img = load_image_cached(&path).expect("webp must decode");
+        assert_eq!((img.size().width, img.size().height), (1, 1));
+        assert!(IMG_CACHE.with(|c| c.borrow().contains_key(&path)), "second lookup is served from the cache");
+        assert!(load_image_cached("Z:/does/not/exist.webp").is_none());
+        let _ = std::fs::remove_file(p);
     }
 
     #[test]
@@ -2276,6 +2361,7 @@ fn main() {
     }
     let ui = MainWindow::new().expect("create window");
     let weak = ui.as_weak();
+    UI_WEAK.with(|u| *u.borrow_mut() = Some(weak.clone()));
     let (ptx, prx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let _ = PIC_TX.set(ptx);
     let pic_rx = Some(prx);

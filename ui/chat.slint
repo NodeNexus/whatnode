@@ -10,7 +10,8 @@ component Bubble inherits Rectangle {
     in property <bool> group;
     callback retry(string);
     callback media-click(string);
-    background: m.mine ? Theme.bubble-out : Theme.bubble-in;
+    property <bool> sticker-shown: m.media-kind == "sticker" && m.media-state == 2 && m.has-thumb;
+    background: root.sticker-shown ? transparent : (m.mine ? Theme.bubble-out : Theme.bubble-in);
     border-radius: 8px;
     min-width: m.reply != "" ? 220px : 76px;
     VerticalLayout {
@@ -35,7 +36,8 @@ component Bubble inherits Rectangle {
             Icon { x: 12px; y: 16px; kind: "doc"; width: 24px; height: 24px; tint: Theme.bubble-meta; }
             Text { x: 46px; width: parent.width - 52px; text: m.attachment; color: Theme.bubble-text; font-size: 13px; vertical-alignment: center; overflow: elide; }
         }
-        if m.media-kind != "": Rectangle {
+        if root.sticker-shown: Image { source: m.thumb; width: 140px; height: 140px; image-fit: contain; }
+        if m.media-kind != "" && !root.sticker-shown: Rectangle {
             background: Theme.quote-bg;
             border-radius: 6px;
             height: m.has-thumb ? 150px : 56px;
@@ -58,7 +60,7 @@ component Bubble inherits Rectangle {
             }
             TouchArea { mouse-cursor: pointer; clicked => { if m.id != "" { root.media-click(m.id); } } }
         }
-        Text { text: m.text; color: m.deleted ? Theme.bubble-meta : Theme.bubble-text; font-italic: m.deleted; wrap: word-wrap; font-size: 14px; }
+        if !root.sticker-shown: Text { text: m.text; color: m.deleted ? Theme.bubble-meta : Theme.bubble-text; font-italic: m.deleted; wrap: word-wrap; font-size: 14px; }
         HorizontalLayout {
             alignment: end;
             spacing: 4px;
