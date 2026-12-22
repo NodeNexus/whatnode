@@ -384,7 +384,7 @@ const PAGE_SIZE: usize = 100;
 /// Newest messages kept per conversation from one history sync.
 const HISTORY_PER_CHAT: usize = 500;
 /// Hard cap on messages kept in memory for one chat.
-const KEEP_IN_MEMORY: usize = 300;
+const KEEP_IN_MEMORY: usize = 3000;
 
 fn db_path() -> std::path::PathBuf {
     data_dir().join("whatsrust.db")
@@ -550,6 +550,12 @@ fn reload_all() {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let selected = s.selected.clone();
+        // The open chat keeps as many messages as are already shown (older pages the user scrolled to).
+        let (shown, was_exhausted) = selected
+            .as_deref()
+            .and_then(|j| s.chats.iter().find(|c| c.jid == j && c.loaded))
+            .map(|c| (c.msgs.iter().filter(|m| m.id.is_some()).count(), c.exhausted))
+            .unwrap_or((0, false));
         s.chats = chats
             .into_iter()
             .map(|c| {
@@ -557,7 +563,7 @@ fn reload_all() {
                 let name = if c.name.is_empty() { short_id(&c.jid) } else { c.name };
                 let msgs: Vec<Msg> = if is_sel {
                     {
-                        let mut v: Vec<Msg> = store::recent_messages(&c.jid, PAGE_SIZE).unwrap_or_default().into_iter().map(from_stored).collect();
+                        let mut v: Vec<Msg> = store::recent_messages(&c.jid, shown.max(PAGE_SIZE)).unwrap_or_default().into_iter().map(from_stored).collect();
                         attach_media(&c.jid, &mut v);
                         v
                     }
@@ -566,7 +572,7 @@ fn reload_all() {
                 } else {
                     vec![Msg { text: c.last_text, mine: c.last_mine, ts: c.last_ts, sender: String::new(), id: None, ..Default::default() }]
                 };
-                Chat { jid: c.jid, name, unread: c.unread, loaded: is_sel, msgs, pinned: c.pinned, archived: c.archived, locked: c.locked, mute_until: c.mute_until, favorite: c.favorite, marked_unread: c.marked_unread }
+                Chat { jid: c.jid, name, unread: c.unread, loaded: is_sel, exhausted: is_sel && was_exhausted, msgs, pinned: c.pinned, archived: c.archived, locked: c.locked, mute_until: c.mute_until, favorite: c.favorite, marked_unread: c.marked_unread }
             })
             .collect();
         // Messages still sending, or that failed, exist only in memory: put them back.
@@ -685,6 +691,32 @@ fn select_chat(jid: &str) {
     });
 }
 
+/// Scrolled to the top of the open chat: show the next page of older messages (if there is one).
+fn load_older(w: &slint::Weak<MainWindow>) {
+    let found = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let sel = s.selected.clone()?;
+        let c = s.chats.iter_mut().find(|c| c.jid == sel && c.loaded)?;
+        if c.exhausted {
+            return None;
+        }
+        let (ts, id) = c.msgs.iter().find(|m| m.ts > 0).map(|m| (m.ts, m.id.clone()))?;
+        let older = store::older_messages(&sel, ts, id.as_deref(), PAGE_SIZE).unwrap_or_default();
+        if older.len() < PAGE_SIZE {
+            c.exhausted = true;
+        }
+        let mut older: Vec<Msg> = older.into_iter().map(from_stored).collect();
+        attach_media(&sel, &mut older);
+        let n = older.len();
+        c.msgs.splice(0..0, older);
+        Some(n)
+    });
+    if let (Some(n), Some(ui)) = (found, w.upgrade()) {
+        log_line(&format!("Loaded {n} older messages"));
+        refresh(&ui);
+    }
+}
+
 /// The newest `unread` incoming messages that have a WhatsApp id, as (author, id) pairs.
 fn unread_receipt_targets(msgs: &[Msg], unread: usize) -> Vec<(Option<String>, String)> {
     msgs.iter()
@@ -727,6 +759,8 @@ fn send_read_receipts(chat_jid: &str, targets: Vec<(Option<String>, String)>) {
 
 #[derive(Default)]
 struct Chat {
+    /// Every stored message has been loaded (scrolling up finds nothing older).
+    exhausted: bool,
     pinned: bool,
     archived: bool,
     locked: bool,
@@ -1949,6 +1983,7 @@ fn refresh(ui: &MainWindow) {
             ui.set_selected_muted(is_muted(c));
             ui.set_selected_archived(c.archived);
             ui.set_selected_locked(c.locked);
+            ui.set_older_exhausted(c.exhausted);
             ui.set_selected_favorite(c.favorite);
             ui.set_selected_unread(c.marked_unread);
         }
@@ -2553,6 +2588,10 @@ fn main() {
         ui.on_attach(move |jid, kind| start_attach(&w2, &jid, &kind));
         let w = weak.clone();
         ui.on_block_or_leave(move |jid, action| start_block_or_leave(&w, &jid, &action));
+    }
+    {
+        let w = weak.clone();
+        ui.on_load_older(move || load_older(&w));
     }
     {
         let w = weak.clone();

@@ -242,7 +242,14 @@ export component ChatPane inherits Rectangle {
     callback attach(string);
 
     property <bool> stick: true;
-    changed jid => { root.stick = true; }
+    callback load-older();
+    in property <bool> exhausted;
+    // Height of the list when older messages were requested; -1 when nothing is pending. After they arrive the
+    // view is moved down by the added height so the message you were reading stays where it was.
+    property <length> anchor-h: -1px;
+    property <length> anchor-y: 0px;
+    changed jid => { root.stick = true; root.anchor-h = -1px; }
+    Timer { interval: 600ms; running: root.anchor-h >= 0px; triggered => { root.anchor-h = -1px; } }
     property <bool> searching: false;
     property <bool> menu: false;
     property <[string]> quick-reactions: ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -306,8 +313,22 @@ export component ChatPane inherits Rectangle {
         }
         ListView {
             // Follow the newest message only while the reader is at the bottom; scrolling up to read stays put.
-            changed content-height => { if root.stick { self.content-y = min(0px, self.visible-height - self.content-height); } }
-            changed content-y => { root.stick = self.content-y >= min(0px, self.visible-height - self.content-height) - 30px; }
+            changed content-height => {
+                if root.anchor-h >= 0px {
+                    self.content-y = root.anchor-y - (self.content-height - root.anchor-h);
+                    root.anchor-h = -1px;
+                } else if root.stick {
+                    self.content-y = min(0px, self.visible-height - self.content-height);
+                }
+            }
+            changed content-y => {
+                root.stick = self.content-y >= min(0px, self.visible-height - self.content-height) - 30px;
+                if self.content-y > -80px && root.anchor-h < 0px && !root.exhausted && self.content-height > self.visible-height {
+                    root.anchor-h = self.content-height;
+                    root.anchor-y = self.content-y;
+                    root.load-older();
+                }
+            }
             for m in root.messages: Rectangle {
                 height: (m.day != "" ? 40px : 0px) + bubble.preferred-height + 6px;
                 if m.day != "": Rectangle {

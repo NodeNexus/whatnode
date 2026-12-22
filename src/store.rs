@@ -828,6 +828,28 @@ pub fn recent_messages(jid: &str, limit: usize) -> Result<Vec<StoredMsg>> {
     })
 }
 
+/// Up to `limit` messages stored before the given one (the oldest the caller shows), oldest-first.
+/// `oldest_wa_id` pins down the exact row when several messages share the timestamp.
+pub fn older_messages(jid: &str, oldest_ts: i64, oldest_wa_id: Option<&str>, limit: usize) -> Result<Vec<StoredMsg>> {
+    with(|c| {
+        let oldest_row: Option<i64> = match oldest_wa_id {
+            Some(id) => c
+                .query_row("SELECT id FROM messages WHERE chat_jid = ?1 AND wa_id = ?2", params![jid, id], |r| r.get(0))
+                .ok(),
+            None => None,
+        };
+        // Rows with the same timestamp are ordered by id; without a known row, only strictly older ones count.
+        let sql = format!(
+            "SELECT {MSG_COLS} FROM messages WHERE chat_jid = ?1 AND (ts < ?2 OR (ts = ?2 AND id < ?3)) ORDER BY ts DESC, id DESC LIMIT ?4"
+        );
+        let mut st = c.prepare_cached(&sql)?;
+        let rows = st.query_map(params![jid, oldest_ts, oldest_row.unwrap_or(i64::MIN), limit as i64], row_to_msg)?;
+        let mut v: Vec<StoredMsg> = rows.collect::<Result<_>>()?;
+        v.reverse();
+        Ok(v)
+    })
+}
+
 /// Turn free user input into a safe FTS5 prefix query: each word is quoted
 /// (so operators and punctuation cannot break the syntax) and gets a `*`.
 pub fn fts_query(input: &str) -> Option<String> {
@@ -1116,6 +1138,26 @@ mod tests {
         let l = media_listing(lid, 10).unwrap();
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].text, "[Photo]");
+    }
+
+    #[test]
+    fn older_messages_page_back_without_gaps_or_repeats() {
+        fresh();
+        let j = "older1@lid";
+        for i in 0..25 {
+            // five messages share each timestamp to exercise the tie-break
+            add_message(j, "O", &idmsg(1000 + i / 5, "", &format!("m{i:02}"), &format!("OID{i:02}"))).unwrap();
+        }
+        let newest = recent_messages(j, 8).unwrap();
+        assert_eq!(newest.first().unwrap().text, "m17");
+        let first = newest.first().unwrap();
+        let page1 = older_messages(j, first.ts, first.wa_id.as_deref(), 8).unwrap();
+        assert_eq!(page1.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["m09", "m10", "m11", "m12", "m13", "m14", "m15", "m16"]);
+        let page2 = older_messages(j, page1[0].ts, page1[0].wa_id.as_deref(), 8).unwrap();
+        assert_eq!(page2.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["m01", "m02", "m03", "m04", "m05", "m06", "m07", "m08"]);
+        let page3 = older_messages(j, page2[0].ts, page2[0].wa_id.as_deref(), 8).unwrap();
+        assert_eq!(page3.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["m00"]);
+        assert!(older_messages(j, page3[0].ts, page3[0].wa_id.as_deref(), 8).unwrap().is_empty());
     }
 
     #[test]

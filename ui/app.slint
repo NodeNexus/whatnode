@@ -71,6 +71,8 @@ export component MainWindow inherits Window {
     callback send(string);
     callback retry(string);
     callback media-click(string);
+    callback load-older();
+    in property <bool> older-exhausted: false;
     callback attach(string, string);
     callback react(string, string);
     callback forward(string, string);
@@ -283,6 +285,8 @@ export component MainWindow inherits Window {
                 send(t) => { root.send(t); }
                 retry(t) => { root.retry(t); }
                 media-click(i) => { root.media-click(i); }
+                load-older => { root.load-older(); }
+                exhausted: root.older-exhausted;
                 react(i, e) => { root.react(i, e); }
                 star(i, on) => { root.star(i, on); }
                 chat-pinned: root.selected-pinned;
