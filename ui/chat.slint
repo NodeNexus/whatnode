@@ -93,6 +93,7 @@ component Composer inherits Rectangle {
     in property <string> edit-seed;
     callback send(string);
     callback soon(string);
+    callback attach(string);
     // Entering edit mode loads the message text into the input; leaving it empties the input again.
     changed edit-id => { input.text = self.edit-id != "" ? self.edit-seed : ""; }
     property <string> popup: "";   // "", "emoji", "attach"
@@ -188,8 +189,8 @@ component Composer inherits Rectangle {
         VerticalLayout {
             padding-top: 6px;
             padding-bottom: 6px;
-            MenuItem { label: "Document"; icon: "doc"; clicked => { root.popup = ""; root.soon("Sending documents is not supported yet"); } }
-            MenuItem { label: "Photos & videos"; icon: "image"; clicked => { root.popup = ""; root.soon("Sending photos and videos is not supported yet"); } }
+            MenuItem { label: "Document"; icon: "doc"; clicked => { root.popup = ""; root.attach("document"); } }
+            MenuItem { label: "Photo"; icon: "image"; clicked => { root.popup = ""; root.attach("photo"); } }
             MenuItem { label: "Contact"; icon: "person"; clicked => { root.popup = ""; root.soon("Sharing contacts is not supported yet"); } }
             MenuItem { label: "Poll"; icon: "channel"; clicked => { root.popup = ""; root.soon("Polls are not supported yet"); } }
             MenuItem { label: "Sticker"; icon: "emoji"; clicked => { root.popup = ""; root.soon("Stickers are not supported yet"); } }
@@ -235,6 +236,7 @@ export component ChatPane inherits Rectangle {
     callback call(string);
     callback search-all(string);
     callback soon(string);
+    callback attach(string);
 
     property <bool> searching: false;
     property <bool> menu: false;
@@ -372,6 +374,7 @@ export component ChatPane inherits Rectangle {
             edit-seed: root.edit-seed;
             send(t) => { root.send(t); }
             soon(t) => { root.soon(t); }
+            attach(k) => { root.attach(k); }
         }
     }
 

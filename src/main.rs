@@ -1258,6 +1258,165 @@ fn refresh_starred(ui: &MainWindow) {
     ui.set_starred_items(ModelRc::new(VecModel::from(items)));
 }
 
+/// MIME type for a file we are about to send, from its extension.
+fn mime_for(ext: &str) -> &'static str {
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "mp4" => "video/mp4",
+        "mp3" => "audio/mpeg",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The parts of an upload result a message needs.
+struct Uploaded {
+    url: String,
+    direct_path: String,
+    media_key: [u8; 32],
+    file_enc_sha256: [u8; 32],
+    file_sha256: [u8; 32],
+    file_length: u64,
+    media_key_timestamp: i64,
+}
+
+impl From<&whatsapp_rust::upload::UploadResponse> for Uploaded {
+    fn from(u: &whatsapp_rust::upload::UploadResponse) -> Self {
+        Uploaded {
+            url: u.url.clone(),
+            direct_path: u.direct_path.clone(),
+            media_key: u.media_key,
+            file_enc_sha256: u.file_enc_sha256,
+            file_sha256: u.file_sha256,
+            file_length: u.file_length,
+            media_key_timestamp: u.media_key_timestamp,
+        }
+    }
+}
+
+/// The protocol message for an uploaded photo or document.
+fn build_attachment(photo: bool, up: &Uploaded, mime: &str, file_name: &str) -> wa::Message {
+    let mut m = wa::Message::default();
+    if photo {
+        let mut i = wa::message::ImageMessage::default();
+        i.url = Some(up.url.clone());
+        i.direct_path = Some(up.direct_path.clone());
+        i.media_key = Some(up.media_key.to_vec().into());
+        i.file_enc_sha256 = Some(up.file_enc_sha256.to_vec().into());
+        i.file_sha256 = Some(up.file_sha256.to_vec().into());
+        i.file_length = Some(up.file_length);
+        i.media_key_timestamp = Some(up.media_key_timestamp);
+        i.mimetype = Some(mime.to_string());
+        m.image_message = Some(i).into();
+    } else {
+        let mut d = wa::message::DocumentMessage::default();
+        d.url = Some(up.url.clone());
+        d.direct_path = Some(up.direct_path.clone());
+        d.media_key = Some(up.media_key.to_vec().into());
+        d.file_enc_sha256 = Some(up.file_enc_sha256.to_vec().into());
+        d.file_sha256 = Some(up.file_sha256.to_vec().into());
+        d.file_length = Some(up.file_length);
+        d.media_key_timestamp = Some(up.media_key_timestamp);
+        d.mimetype = Some(mime.to_string());
+        d.file_name = Some(file_name.to_string());
+        d.title = Some(file_name.to_string());
+        m.document_message = Some(d).into();
+    }
+    m
+}
+
+/// Let the user pick a photo or document and send it to the open chat. The file dialog runs on its
+/// own thread; the message only appears in the chat once the server accepted it.
+fn start_attach(w: &slint::Weak<MainWindow>, jid: &str, kind: &str) {
+    if jid.is_empty() {
+        return;
+    }
+    let Some(client) = current_client() else { return show_toast(w, "Send failed: not connected".into()) };
+    let (Some(rt), jid, photo) = (RT.get().cloned(), canon_jid(jid), kind == "photo") else { return };
+    let w = w.clone();
+    std::thread::spawn(move || {
+        let mut dlg = rfd::FileDialog::new().set_title(if photo { "Choose a photo" } else { "Choose a document" });
+        if photo {
+            dlg = dlg.add_filter("Images", &["jpg", "jpeg", "png", "webp"]);
+        }
+        let Some(path) = dlg.pick_file() else { return };
+        rt.spawn(async move {
+            let result = send_attachment(&client, &jid, &path, photo).await;
+            let w2 = w.clone();
+            let _ = slint::invoke_from_event_loop(move || match result {
+                Ok((id, text, kind, meta)) => {
+                    log_line(&format!("Send attachment: ok ({kind})"));
+                    let msg = Msg {
+                        text,
+                        mine: true,
+                        ts: chrono::Local::now().timestamp(),
+                        id: Some(id),
+                        media: Some(Arc::new(MediaRec { kind, meta, thumb: None, path: Some(path.to_string_lossy().into_owned()) })),
+                        ..Default::default()
+                    };
+                    let (id, local) = (msg.id.clone().unwrap_or_default(), path.to_string_lossy().into_owned());
+                    push_message(jid.clone(), String::new(), msg);
+                    // Our own file is already on disk: remember where, so the bubble offers "Open" instead of "Download".
+                    let _ = store::set_media_path(&jid, &id, &local);
+                    reload_all();
+                    if let Some(ui) = w2.upgrade() {
+                        refresh(&ui);
+                    }
+                }
+                Err(e) => {
+                    log_line(&format!("Send attachment: FAILED: {e}"));
+                    show_toast(&w2, format!("Send failed: {e}"));
+                }
+            });
+        });
+    });
+}
+
+/// Upload and send one file. Returns (message id, chat text, media kind, encoded sub-message).
+async fn send_attachment(client: &Client, jid: &str, path: &std::path::Path, photo: bool) -> Result<(String, String, String, Vec<u8>), String> {
+    use whatsapp_rust::download::MediaType;
+    use whatsapp_rust::upload::UploadOptions;
+    let to: Jid = jid.parse().map_err(|e| format!("bad chat id: {e}"))?;
+    let len = std::fs::metadata(path).map_err(|e| format!("cannot read the file: {e}"))?.len();
+    if len == 0 {
+        return Err("the file is empty".into());
+    }
+    if len > MAX_MEDIA_BYTES {
+        return Err(format!("file is larger than {} MB", MAX_MEDIA_BYTES / 1024 / 1024));
+    }
+    let data = std::fs::read(path).map_err(|e| format!("cannot read the file: {e}"))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let mime = mime_for(ext);
+    let media_type = if photo { MediaType::Image } else { MediaType::Document };
+    let up = tokio::time::timeout(std::time::Duration::from_secs(120), client.upload(data, media_type, UploadOptions::new()))
+        .await
+        .map_err(|_| "upload timed out".to_string())?
+        .map_err(|e| e.to_string())?;
+    let message = build_attachment(photo, &Uploaded::from(&up), mime, &name);
+    let (kind, meta, text) = if photo {
+        ("photo", message.image_message.as_option().map(|i| i.encode_to_vec()).unwrap_or_default(), "[Photo]".to_string())
+    } else {
+        ("document", message.document_message.as_option().map(|d| d.encode_to_vec()).unwrap_or_default(), format!("[Document] {name}"))
+    };
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(60), client.send_message(to, message))
+        .await
+        .map_err(|_| "timed out after 60 s - delivery unconfirmed".to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok((sent.message_id.to_string(), text, kind.to_string(), meta))
+}
+
 thread_local! {
     /// Tab ("media", "links", "docs") currently shown in the info panel's media browser.
     static MEDIA_TAB: RefCell<String> = RefCell::new(String::new());
@@ -2177,6 +2336,8 @@ fn main() {
             refresh_media_list(&ui, &tab);
         });
         ui.on_open_link(|u| open_link(&u));
+        let w2 = weak.clone();
+        ui.on_attach(move |jid, kind| start_attach(&w2, &jid, &kind));
         let w = weak.clone();
         ui.on_block_or_leave(move |jid, action| start_block_or_leave(&w, &jid, &action));
     }
@@ -2622,6 +2783,30 @@ fn _unused(_: SharedString, _: Rc<()>, m: &dyn Model<Data = ()>) { let _ = m; }
 #[cfg(test)]
 mod url_tests {
     use super::*;
+
+    #[test]
+    fn attachments_are_built_from_the_upload_result() {
+        let up = Uploaded {
+            url: "https://cdn/x".into(),
+            direct_path: "/v/x".into(),
+            media_key: [7; 32],
+            file_enc_sha256: [8; 32],
+            file_sha256: [9; 32],
+            file_length: 42,
+            media_key_timestamp: 1700000000,
+        };
+        let doc = build_attachment(false, &up, "application/pdf", "a.pdf");
+        let d = doc.document_message.as_option().unwrap();
+        assert_eq!(d.file_name.as_deref(), Some("a.pdf"));
+        assert_eq!(d.file_length, Some(42));
+        assert_eq!(d.mimetype.as_deref(), Some("application/pdf"));
+        assert_eq!(describe_message(&doc).as_deref(), Some("[Document] a.pdf"));
+        let img = build_attachment(true, &up, "image/png", "p.png");
+        assert!(img.image_message.as_option().is_some() && img.document_message.as_option().is_none());
+        assert_eq!(describe_message(&img).as_deref(), Some("[Photo]"));
+        assert_eq!(mime_for("PNG"), "image/png");
+        assert_eq!(mime_for("exe"), "application/octet-stream");
+    }
 
     #[test]
     fn first_url_is_extracted_and_trimmed() {

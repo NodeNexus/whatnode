@@ -67,6 +67,7 @@ export component MainWindow inherits Window {
     callback send(string);
     callback retry(string);
     callback media-click(string);
+    callback attach(string, string);
     callback react(string, string);
     callback forward(string, string);
     callback new-chat(string);
@@ -271,6 +272,7 @@ export component MainWindow inherits Window {
                 call(k) => { root.call-kind = k; root.dialog = "call"; }
                 search-all(q) => { root.search-text = q; root.search(q); if root.narrow { root.chat-open = false; } }
                 soon(t) => { root.show-notice(t); }
+                attach(k) => { root.attach(root.selected-jid, k); }
             }
             if root.nav == "settings": SettingsDetail {
                 section: root.settings-section;
