@@ -3,6 +3,10 @@
 A fast, tiny, **native** desktop client for WhatsApp, written in Rust with the [Slint](https://slint.dev) UI toolkit.
 No Electron, no web view: it idles at roughly 15 MB of memory and uses no CPU when nothing happens.
 
+**[Project page](https://nodenexus.github.io/whatnode/)**
+
+[![WhatNode with a list of chats and an open conversation](https://nodenexus.github.io/whatnode/preview.png)](https://nodenexus.github.io/whatnode/)
+
 > **Unofficial.** WhatNode is an independent open-source project. It is **not** affiliated with, endorsed by, or
 > connected to WhatsApp or Meta. It talks to WhatsApp through the unofficial
 > [`whatsapp-rust`](https://github.com/oxidezap/whatsapp-rust) library. Using an unofficial client is against
